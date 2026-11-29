@@ -999,9 +999,27 @@ class TestAstapSeesNoHeaderWcs:
         cmd = seen["cmd"]
         assert seen["has_wcs"] is False
         assert cmd[cmd.index("-f") + 1] != str(src)
-        assert cmd[cmd.index("-o") + 1] == str(tmp_path / "frame")
+        assert cmd[cmd.index("-o") + 1] == str(tmp_path / "frame.fits")
         assert float(cmd[cmd.index("-fov") + 1]) == pytest.approx(0.006, rel=1e-3)
         assert not os.path.exists(cmd[cmd.index("-f") + 1])  # the copy is cleaned up
+
+    async def test_side_files_keep_a_dotted_frame_name(self, tmp_path, monkeypatch):
+        # astap swaps the -o value's extension for .wcs: without a dummy
+        # extension, "Light_M 31_60.0s_..._0024" became "Light_M 31_60.wcs".
+        monkeypatch.setattr(config, "ASTAP_FOV_HINT", 0.0)
+        src = tmp_path / "Light_M 31_60.0s_Bin1_20260829-010158_0024.fit"
+        self._write_frame(src, self._SOLVED)
+        seen: dict = {}
+
+        def _run(cmd, **kwargs):
+            seen["cmd"] = list(cmd)
+            return MagicMock(returncode=0, stdout="Solution found", stderr="")
+
+        with patch("modules.astrometry.subprocess.run", MagicMock(side_effect=_run)):
+            assert await _run_astap(str(src), None) is True
+
+        out = seen["cmd"][seen["cmd"].index("-o") + 1]
+        assert os.path.splitext(out)[0] == os.path.splitext(str(src))[0]
 
 
 class TestAstapTimeoutBudgets:
