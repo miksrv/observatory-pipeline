@@ -4,7 +4,7 @@
 
 ### Patch Changes
 
-- Astrometry: a frame whose name has a dot of its own (`..._0.250_secs_...`, ASIAIR's `..._60.0s_...`) now gets astap's solve. astap wrote the `.wcs` under a truncated name, so the frame fell back to the header WCS (or to no solve at all) and left `.ini`/`.wcs` files behind in incoming
+- Astrometry: a frame whose name has a dot of its own (`..._0.250_secs_...`, ASIAIR's `..._60.0s_...`) and whose header already carries a WCS now gets astap's solve. astap wrote the `.wcs` under a truncated name, so the frame kept its unverified header WCS and left `.ini`/`.wcs` files behind in incoming. Re-ANALYZE such frames (45 Canis_Minoris frames on lookatstars)
 
 ## 1.7.2
 

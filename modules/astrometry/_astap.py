@@ -274,6 +274,8 @@ async def _run_astap_attempt(
         # with .wcs/.ini, so a base with a dot of its own (``..._0.250_secs_...``,
         # ASIAIR's ``..._60.0s_...``) would land at a truncated name that
         # _read_wcs() never finds. A dummy extension keeps the whole base.
+        # It never writes the image (no -update), so the base + ".fits" being
+        # the frame's own path is harmless.
         cmd.extend(["-o", output_base + ".fits"])
 
     if wide_radius_deg is not None:
