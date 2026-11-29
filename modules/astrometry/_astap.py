@@ -270,7 +270,13 @@ async def _run_astap_attempt(
         cmd.extend(["-sip", "y"])  # distortion terms — see config.ASTAP_SIP_ENABLED
 
     if output_base:
-        cmd.extend(["-o", output_base])  # redirect .ini/.wcs/.log only
+        # Redirect .ini/.wcs/.log only. astap replaces the -o value's extension
+        # with .wcs/.ini, so a base with a dot of its own (``..._0.250_secs_...``,
+        # ASIAIR's ``..._60.0s_...``) would land at a truncated name that
+        # _read_wcs() never finds. A dummy extension keeps the whole base.
+        # It never writes the image (no -update), so the base + ".fits" being
+        # the frame's own path is harmless.
+        cmd.extend(["-o", output_base + ".fits"])
 
     if wide_radius_deg is not None:
         cmd.extend(["-r", str(wide_radius_deg)])
