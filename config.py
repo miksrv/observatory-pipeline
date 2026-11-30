@@ -505,6 +505,16 @@ PANSTARRS_SOURCES: tuple[str, ...] = tuple(
     for name in _get("PANSTARRS_SOURCES", "vizier.cds.unistra.fr,gaia").split(",")
     if name.strip()
 )
+# GAIA_SOURCES: "esa" (the ESA Gaia archive, through astroquery) and "ari"
+# (the full gaiadr3.gaia_source at ARI Heidelberg's TAP service,
+# gaia.ari.uni-heidelberg.de) — the same catalog with the same source_id. ESA
+# was offline for the DR4 release from 2026-11-25 to 2026-12-02. Empty = no
+# Gaia DR3 matching.
+GAIA_SOURCES: tuple[str, ...] = tuple(
+    name.strip().lower()
+    for name in _get("GAIA_SOURCES", "esa,ari").split(",")
+    if name.strip()
+)
 # A stellar-catalog source that failed is asked last for this long (the MPC
 # sources have MPC_SOURCE_COOLDOWN_SEC). 0 always keeps the configured order.
 CATALOG_SOURCE_COOLDOWN_SEC: float = float(_get("CATALOG_SOURCE_COOLDOWN_SEC", "900"))
@@ -523,7 +533,7 @@ SIMBAD_TIMEOUT_SEC: float = float(_get("SIMBAD_TIMEOUT_SEC", "120"))
 # limit (the whole SIMBAD_TIMEOUT_SEC).
 SIMBAD_CONNECT_TIMEOUT_SEC: float = float(_get("SIMBAD_CONNECT_TIMEOUT_SEC", "15"))
 # Socket timeout (seconds, per connect and per read) of every request to the
-# ESA Gaia archive: the Gaia DR3 cone and the archive copies of 2MASS and
+# ESA Gaia archive and to ARI Heidelberg (GAIA_SOURCES): the Gaia DR3 cone and the archive copies of 2MASS and
 # Pan-STARRS (TWOMASS_SOURCES / PANSTARRS_SOURCES entry "gaia"). astroquery's
 # Gaia client sets none, and on 2026-11-04 a Pan-STARRS cone held the worker
 # on an open, silent socket for 30 h. A synchronous archive job answers only
