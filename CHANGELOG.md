@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.4
+
+### Patch Changes
+
+- Gaia DR3: a second source, ARI Heidelberg's copy of `gaiadr3.gaia_source` (same `source_id`), asked when the ESA archive fails; `GAIA_SOURCES` (`esa,ari`) sets the order. The ESA archive is offline for the DR4 release until 2026-12-02, and about 2400 frames went DEGRADED without Gaia
+- Catalog status: an HTML page counts as down whatever its HTTP status, and so does a VOSI `<available>false</available>`. The ESA archive answered with a 200 maintenance page, so Gaia counted as up, and each frame was analysed three times and registered DEGRADED instead of waiting. With CDS down too, Pan-STARRS now also shows as down (its archive copy is on ESA), so the worker waits for it while it is in `CATALOG_OUTAGE_WAIT_FOR`
+
 ## 1.7.3
 
 ### Patch Changes

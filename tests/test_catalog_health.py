@@ -44,6 +44,32 @@ class TestCheck:
         result = catalog_health.check(catalog_health._2MASS, _client(lambda request: httpx.Response(200, text=body)))
         assert result["ok"] is False and result["error"] == "the service reported an error"
 
+    def test_an_html_page_is_down_whatever_its_status(self):
+        # The ESA Gaia archive answered its TAP endpoints with a 200 HTML
+        # maintenance page during the DR4 release (2026-11-25 to 12-02).
+        page = "<!doctype html><html><title>Archive down for maintenance</title></html>"
+        result = catalog_health.check(
+            catalog_health._GAIA,
+            _client(lambda request: httpx.Response(200, text=page, headers={"content-type": "text/html; charset=UTF-8"})),
+        )
+        assert result["ok"] is False and result["error"] == "HTTP 200 with an HTML page, not the service"
+
+    def test_a_vosi_availability_saying_false_is_down(self):
+        body = '<vosi:availability xmlns:vosi="x"><vosi:available>false</vosi:available></vosi:availability>'
+        result = catalog_health.check(
+            catalog_health._GAIA_ARI,
+            _client(lambda request: httpx.Response(200, text=body, headers={"content-type": "text/xml"})),
+        )
+        assert result["ok"] is False and result["error"] == "the service reports itself unavailable"
+
+    def test_a_vosi_availability_saying_true_is_ok(self):
+        body = '<availability xmlns="x">\n\t<available>true</available>\n</availability>'
+        result = catalog_health.check(
+            catalog_health._GAIA_ARI,
+            _client(lambda request: httpx.Response(200, text=body, headers={"content-type": "text/xml;charset=UTF-8"})),
+        )
+        assert result["ok"] is True
+
     def test_a_vizier_answer_without_error_is_ok(self):
         body = '<VOTABLE><INFO name="QUERY_STATUS" value="OK"/></VOTABLE>'
         assert catalog_health.check(catalog_health._2MASS, _client(lambda request: httpx.Response(200, text=body)))["ok"]
@@ -60,9 +86,15 @@ def _single_sources(monkeypatch):
     monkeypatch.setattr(config, "SIMBAD_SERVERS", ("simbad.cds.unistra.fr",))
     monkeypatch.setattr(config, "TWOMASS_SOURCES", ("vizier.cds.unistra.fr",))
     monkeypatch.setattr(config, "PANSTARRS_SOURCES", ("vizier.cds.unistra.fr",))
+    monkeypatch.setattr(config, "GAIA_SOURCES", ("esa",))
 
 
 class TestProbes:
+    def test_without_gaia_sources_gaia_is_not_probed(self, monkeypatch):
+        _single_sources(monkeypatch)
+        monkeypatch.setattr(config, "GAIA_SOURCES", ())
+        assert "Gaia DR3" not in [p.name for p in catalog_health.probes()]
+
     def test_only_the_configured_mpc_sources_are_probed(self, monkeypatch):
         _single_sources(monkeypatch)
         monkeypatch.setattr(config, "MPC_SOURCES", ("jpl",))
@@ -73,18 +105,20 @@ class TestProbes:
         monkeypatch.setattr(config, "SIMBAD_SERVERS", ("simbad.cds.unistra.fr", "simbad.harvard.edu"))
         monkeypatch.setattr(config, "TWOMASS_SOURCES", ("vizier.cds.unistra.fr", "vizier.idia.ac.za", "gaia"))
         monkeypatch.setattr(config, "PANSTARRS_SOURCES", ("vizier.cds.unistra.fr", "gaia", "gaia"))
+        monkeypatch.setattr(config, "GAIA_SOURCES", ("esa", "ari"))
         monkeypatch.setattr(config, "MPC_SOURCES", ("skybot",))
         probes = [(p.name, p.source) for p in catalog_health.probes()]
         assert probes == [
             ("Simbad", "simbad.cds.unistra.fr"), ("Simbad", "simbad.harvard.edu"),
-            ("Gaia DR3", None),
+            ("Gaia DR3", "Gaia archive"), ("Gaia DR3", "ARI Heidelberg"),
             ("2MASS", "vizier.cds.unistra.fr"), ("2MASS", "vizier.idia.ac.za"), ("2MASS", "Gaia archive"),
             ("Pan-STARRS", "vizier.cds.unistra.fr"), ("Pan-STARRS", "Gaia archive"),
             ("SkyBot", None), ("JPL Horizons", None),
         ]
         by_source = {(p.name, p.source): p for p in catalog_health.probes()}
         # The three Gaia-archive probes share one URL (sent once by check_all).
-        assert len({p.url for p in catalog_health.probes() if p.source == "Gaia archive" or p.name == "Gaia DR3"}) == 1
+        assert len({p.url for p in catalog_health.probes() if p.source == "Gaia archive"}) == 1
+        assert by_source[("Gaia DR3", "ARI Heidelberg")].url == "https://gaia.ari.uni-heidelberg.de/tap/availability"
         assert by_source[("Simbad", "simbad.harvard.edu")].url == "https://simbad.harvard.edu/simbad/sim-tap/availability"
         assert by_source[("2MASS", "vizier.idia.ac.za")].url.startswith("https://vizier.idia.ac.za/viz-bin/votable?-source=II/246/out")
         assert by_source[("Pan-STARRS", "Gaia archive")].url == catalog_health._GAIA_ARCHIVE_URL

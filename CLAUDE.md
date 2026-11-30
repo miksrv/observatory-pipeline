@@ -247,6 +247,7 @@ Polls observatory-api's `tasks` table (docs/API.md §14) and dispatches items:
   (flush the pending batch) — SIGTERM's default action would otherwise drop that batch.
 - **Catalog status:** a daemon thread (`_CatalogHealthReporter`) probes every online catalog in use
   (`modules/catalog_health.py`: one small GET per configured source; any answer below 500 except 404 = up,
+  unless it is an HTML page or a VOSI `available=false`,
   a catalog is up while any of its sources answers) at start and
   every `CATALOG_HEALTH_INTERVAL_SEC`, and sends the list to `POST /pipelines/catalogs` for the
   API dashboard. A thread, not a loop task: an ANALYZE task holds the event loop for hours.
@@ -535,7 +536,9 @@ qualified submodule references (`_gaia._query_gaia(...)`) so tests can patch the
   astroquery's own timeout is server-side and async-only),
   `TWOMASS_SOURCES` / `PANSTARRS_SOURCES` (VizieR host names, or `gaia` = the ESA Gaia archive's
   copy, `_gaia_archive.py`: `gaiadr1.tmass_original_valid`, `gaiadr2.panstarrs1_original_valid`).
-  Every Gaia archive connection (DR3 and both copies) gets `GAIA_ARCHIVE_TIMEOUT_SEC`
+  `GAIA_SOURCES` (`esa` = the ESA archive via astroquery, `ari` = ARI Heidelberg's TAP copy of
+  `gaiadr3.gaia_source`, same `source_id`; ESA was offline for DR4 2026-11-25 to 12-02).
+  Every Gaia archive connection (DR3 at ESA or ARI, and both copies) gets `GAIA_ARCHIVE_TIMEOUT_SEC`
   (`_gaia._bound_archive_sockets()`, a hook on astroquery internals — its TAP client sets no
   socket timeout, and a silent archive once held the worker for 30 h).
   Every source of a catalog gives the same identifiers (2MASS designation, PS1 `objID`), so
@@ -743,7 +746,7 @@ Position-only classifications (`ASTEROID`/`COMET`/`MOVING_UNKNOWN`/`SPACE_DEBRIS
 | Catalog | Access | Notes |
 |---|---|---|
 | Simbad | `Simbad.query_region()` | named objects with types; CDS ~5–6 req/s; Harvard mirror per `SIMBAD_SERVERS` |
-| Gaia DR3 | `Gaia.cone_search()` | ~1.8B stars, complete to ~20–21 mag; proper motions |
+| Gaia DR3 | `Gaia.cone_search()`; ARI Heidelberg TAP per `GAIA_SOURCES` | ~1.8B stars, complete to ~20–21 mag; proper motions |
 | 2MASS | `Vizier` `II/246` | red/cool stars; a VizieR mirror or the Gaia archive copy per `TWOMASS_SOURCES` |
 | Pan-STARRS DR1 | `Vizier` `II/349/ps1` | to ~23.3 mag; only for `dec_center > -30°`; the Gaia archive copy per `PANSTARRS_SOURCES` |
 | MPC/SkyBot | `Skybot.cone_search()` at `obs_time_mid` | radius = half-diagonal + `MOVING_CONE_ARCSEC` |
