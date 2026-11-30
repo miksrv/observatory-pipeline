@@ -1,20 +1,32 @@
 """
 modules/catalog_matcher/_gaia.py — Gaia DR3 querying and matching.
 
+Gaia DR3 comes from the sources in `GAIA_SOURCES`, in order of preference
+(`_sources.SourceRotation`, as for 2MASS and Pan-STARRS): `esa`, the ESA Gaia
+archive through astroquery, and `ari`, the full copy of `gaiadr3.gaia_source`
+at ARI Heidelberg's TAP service. Both give the same `source_id`, so a star's
+history does not split by source. The ESA archive was offline for the DR4
+release from 2026-11-25 to 2026-12-02, and about 2400 frames went without Gaia
+(no zero point, every Gaia star a false UNKNOWN candidate).
+
 Internal helpers only — not part of this package's public surface, except
 `get_gaia_stars()` which is re-exported by `__init__.py`.
 """
 
 from __future__ import annotations
 
+import io
 import logging
 import math
 import socket
 import warnings
 
+import httpx
+
 import astropy.units as u
 import numpy as np
 from astropy.coordinates import SkyCoord
+from astropy.io.votable import parse as parse_votable
 from astropy.time import Time
 
 import config
@@ -46,8 +58,31 @@ from ._cache import (
     _cache_radius_margin_deg,
     _cache_set,
 )
+from ._sources import GAIA_ARCHIVE_LABEL, SourceRotation, unique
 
 logger = logging.getLogger(__name__)
+
+# GAIA_SOURCES entries.
+ESA = "esa"
+ARI = "ari"
+SOURCE_LABELS = {ESA: GAIA_ARCHIVE_LABEL, ARI: "ARI Heidelberg"}
+
+_ARI_SYNC_URL = "https://gaia.ari.uni-heidelberg.de/tap/sync"
+# Rows per ARI cone. M33 within 1.1° holds ~53 000 Gaia stars (6 s); the
+# service's own hard limit is 10 million.
+_ARI_ROW_LIMIT = 300_000
+# The columns `_stars_from_table()` reads, by their gaia_source names.
+_ARI_COLUMNS = (
+    "source_id", "ra", "dec", "phot_g_mean_mag", "pmra", "pmdec", "ref_epoch",
+    "bp_rp", "ruwe", "phot_variable_flag", "duplicated_source",
+)
+
+_rotation = SourceRotation()
+
+
+def source_label(source: str) -> str:
+    """A GAIA_SOURCES entry as the logs and the catalog health report name it."""
+    return SOURCE_LABELS.get(source, source)
 
 # ---------------------------------------------------------------------------
 # Configure Gaia query limits
@@ -111,26 +146,69 @@ def _finite_or_none(row, column: str) -> float | None:
     return value if math.isfinite(value) else None
 
 
+class GaiaQueryFailed(RuntimeError):
+    """A Gaia DR3 source answered, but not with a complete result."""
+
+
+def _query_ari(ra: float, dec: float, radius_deg: float):
+    """
+    Gaia DR3 stars within the cone from ARI Heidelberg's synchronous TAP
+    endpoint, as an astropy Table. Raises on any transport or server error,
+    on an error VOTable, and on an answer cut at `_ARI_ROW_LIMIT`: a partial
+    catalog cached as complete would make every missing star a false
+    UNKNOWN. Socket timeouts are `GAIA_ARCHIVE_TIMEOUT_SEC`, as for ESA.
+    """
+    query = (
+        f"SELECT {', '.join(_ARI_COLUMNS)} FROM gaiadr3.gaia_source "
+        f"WHERE 1=CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {ra:.6f}, {dec:.6f}, {radius_deg:.6f}))"
+    )
+    response = httpx.post(
+        _ARI_SYNC_URL,
+        data={
+            "REQUEST": "doQuery",
+            "LANG": "ADQL",
+            "FORMAT": "votable",
+            "MAXREC": str(_ARI_ROW_LIMIT),
+            "QUERY": query,
+        },
+        timeout=httpx.Timeout(_archive_timeout()),
+    )
+    response.raise_for_status()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        votable = parse_votable(io.BytesIO(response.content))
+    statuses = [
+        str(info.value).upper()
+        for resource in votable.resources
+        for info in resource.infos
+        if info.name == "QUERY_STATUS"
+    ]
+    if "ERROR" in statuses:
+        raise GaiaQueryFailed("ARI Heidelberg reported a query error")
+    if "OVERFLOW" in statuses:
+        raise GaiaQueryFailed(f"more than {_ARI_ROW_LIMIT} rows within {radius_deg:.2f}° — answer would be partial")
+    table = votable.get_first_table().to_table(use_names_over_ids=True)
+    if len(table) >= _ARI_ROW_LIMIT:
+        raise GaiaQueryFailed(f"more than {_ARI_ROW_LIMIT} rows within {radius_deg:.2f}° — answer would be partial")
+    return table
+
+
+def _query_esa(coord: SkyCoord, radius) -> object:
+    """Gaia DR3 stars within the cone from the ESA archive (astroquery), as an astropy Table."""
+    return Gaia.cone_search(coord, radius=radius).get_results()
+
+
 def _query_gaia(ra_center: float, dec_center: float, fov_deg: float) -> list[dict]:
     """
     Query Gaia DR3 for all stars within fov_deg/2 of the frame centre.
 
     Returns a list of dicts with keys: ra, dec, source_id, phot_g_mean_mag,
-    pmra, pmdec, ref_epoch, bp_rp, ruwe, variable, duplicated. The last three are proper motion in RA*cos(dec)
-    and Dec (mas/yr) and the epoch (Julian year, J2016.0 for Gaia DR3) those
-    positions/motions are referenced to — needed by _propagate_to_epoch()
-    below (for matching and the WCS-offset accumulator) and by
-    modules/forced_photometry.py, to propagate a star's position forward to
-    the actual observation epoch before matching or projecting it to a pixel
-    (a star can move several arcsec between Gaia's DR3 epoch and "now" for
-    high proper-motion objects). `Gaia.cone_search()`'s default column set
-    includes these; pmra/pmdec/ref_epoch fall back to None/None/2016.0 if a
-    row is missing them (e.g. Gaia has no astrometric solution for that
-    source) or the installed astroquery version returns a narrower column
-    set — callers must treat a None pmra/pmdec as "no proper-motion
-    correction available", not as zero motion.
+    pmra, pmdec, ref_epoch, bp_rp, ruwe, variable, duplicated (see
+    `_stars_from_table()`).
 
-    Returns [] on any error so the pipeline can continue with partial results.
+    The sources in `GAIA_SOURCES` are asked in turn until one answers (see
+    the module docstring). Returns [] when none does, so the pipeline can
+    continue with partial results; that answer is not cached.
     """
     # Query around the TILE the cache key rounds to, with the tile's own
     # half-diagonal added to the radius — not around this frame's exact
@@ -151,116 +229,162 @@ def _query_gaia(ra_center: float, dec_center: float, fov_deg: float) -> list[dic
         _outcome.record("Gaia DR3", _outcome.OK)
         return cached  # type: ignore[return-value]
 
-    try:
-        coord = SkyCoord(ra=key_ra * u.deg, dec=key_dec * u.deg)
-        # Use sqrt(2)/2 × fov_deg to cover the full field diagonal.
-        # fov_deg is the larger dimension; for any aspect ratio the half-diagonal
-        # is at most fov_deg × sqrt(2)/2, so this radius covers all corners.
-        radius = ((key_fov * math.sqrt(2) / 2.0) + _cache_radius_margin_deg()) * u.deg
-        job = Gaia.cone_search(coord, radius=radius)
-        table = job.get_results()
+    sources = unique(config.GAIA_SOURCES)
+    if not sources:
+        # GAIA_SOURCES empty: Gaia matching is off. Not cached — the tile key
+        # is shared with a configuration that has sources.
+        _outcome.record("Gaia DR3", _outcome.DISABLED)
+        return []
 
-        has_pmra      = "pmra"      in table.colnames
-        has_pmdec     = "pmdec"     in table.colnames
-        has_ref_epoch = "ref_epoch" in table.colnames
-        has_bp_rp     = "bp_rp"     in table.colnames
-        has_bp        = "phot_bp_mean_mag" in table.colnames
-        has_rp        = "phot_rp_mean_mag" in table.colnames
-        has_ruwe      = "ruwe"      in table.colnames
-        has_var       = "phot_variable_flag" in table.colnames
-        has_dup       = "duplicated_source"  in table.colnames
+    coord = SkyCoord(ra=key_ra * u.deg, dec=key_dec * u.deg)
+    # Use sqrt(2)/2 × fov_deg to cover the full field diagonal.
+    # fov_deg is the larger dimension; for any aspect ratio the half-diagonal
+    # is at most fov_deg × sqrt(2)/2, so this radius covers all corners.
+    radius_deg = (key_fov * math.sqrt(2) / 2.0) + _cache_radius_margin_deg()
 
-        stars: list[dict] = []
-        for row in table:
-            mag = row["phot_g_mean_mag"]
-            # Skip rows with masked or NaN magnitude — they can't be used for matching
+    def ask(source: str) -> list[dict]:
+        if source == ARI:
+            table = _query_ari(key_ra, key_dec, radius_deg)
+        elif source == ESA:
+            table = _query_esa(coord, radius_deg * u.deg)
+        else:
+            raise GaiaQueryFailed(f"unknown GAIA_SOURCES entry {source!r} (expected esa or ari)")
+        # A source answering without the basic columns (a maintenance page
+        # parsed into a table, a changed schema) has not answered.
+        missing = [c for c in ("source_id", "ra", "dec", "phot_g_mean_mag") if c not in table.colnames]
+        if missing:
+            raise GaiaQueryFailed(f"answer lacks column(s) {', '.join(missing)}")
+        return _stars_from_table(table)
+
+    answer = _rotation.first_answering(
+        sources, ask,
+        cooldown_sec=config.CATALOG_SOURCE_COOLDOWN_SEC,
+        catalog="Gaia DR3",
+        where=f"ra={ra_center:.3f} dec={dec_center:.3f}",
+        label=source_label,
+    )
+    if answer is None:
+        _outcome.record("Gaia DR3", _outcome.FAILED)
+        return []
+    source, stars = answer
+    _cache_set(cache_key, stars)
+    _outcome.record("Gaia DR3", _outcome.OK)
+    logger.debug(
+        "Gaia DR3 query returned %d stars from %s for ra=%.3f dec=%.3f",
+        len(stars), source_label(source), ra_center, dec_center,
+    )
+    return stars
+
+
+def _stars_from_table(table) -> list[dict]:
+    """
+    Gaia DR3 rows (an astropy Table from either source) → star dicts.
+
+    pmra/pmdec/ref_epoch are proper motion in RA*cos(dec) and Dec (mas/yr)
+    and the epoch (Julian year, J2016.0 for Gaia DR3) those positions/motions
+    are referenced to — needed by _propagate_to_epoch() below (for matching
+    and the WCS-offset accumulator) and by modules/forced_photometry.py, to
+    propagate a star's position forward to the actual observation epoch
+    before matching or projecting it to a pixel (a star can move several
+    arcsec between Gaia's DR3 epoch and "now" for high proper-motion
+    objects). pmra/pmdec/ref_epoch fall back to None/None/2016.0 if a row is
+    missing them (e.g. Gaia has no astrometric solution for that source) or
+    the source returns a narrower column set — callers must treat a None
+    pmra/pmdec as "no proper-motion correction available", not as zero
+    motion.
+    """
+    has_pmra      = "pmra"      in table.colnames
+    has_pmdec     = "pmdec"     in table.colnames
+    has_ref_epoch = "ref_epoch" in table.colnames
+    has_bp_rp     = "bp_rp"     in table.colnames
+    has_bp        = "phot_bp_mean_mag" in table.colnames
+    has_rp        = "phot_rp_mean_mag" in table.colnames
+    has_ruwe      = "ruwe"      in table.colnames
+    has_var       = "phot_variable_flag" in table.colnames
+    has_dup       = "duplicated_source"  in table.colnames
+
+    stars: list[dict] = []
+    for row in table:
+        mag = row["phot_g_mean_mag"]
+        # Skip rows with masked or NaN magnitude — they can't be used for matching
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                mag_float = float(mag)
+            if not math.isfinite(mag_float):
+                continue
+        except (TypeError, ValueError):
+            continue
+
+        pmra: float | None = None
+        pmdec: float | None = None
+        if has_pmra and has_pmdec:
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", UserWarning)
-                    mag_float = float(mag)
-                if not math.isfinite(mag_float):
-                    continue
+                    pmra_val  = float(row["pmra"])
+                    pmdec_val = float(row["pmdec"])
+                if math.isfinite(pmra_val) and math.isfinite(pmdec_val):
+                    pmra, pmdec = pmra_val, pmdec_val
             except (TypeError, ValueError):
-                continue
+                pass
 
-            pmra: float | None = None
-            pmdec: float | None = None
-            if has_pmra and has_pmdec:
-                try:
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("ignore", UserWarning)
-                        pmra_val  = float(row["pmra"])
-                        pmdec_val = float(row["pmdec"])
-                    if math.isfinite(pmra_val) and math.isfinite(pmdec_val):
-                        pmra, pmdec = pmra_val, pmdec_val
-                except (TypeError, ValueError):
-                    pass
+        ref_epoch = 2016.0  # Gaia DR3 reference epoch (J2016.0)
+        if has_ref_epoch:
+            try:
+                ref_epoch = float(row["ref_epoch"])
+            except (TypeError, ValueError):
+                pass
 
-            ref_epoch = 2016.0  # Gaia DR3 reference epoch (J2016.0)
-            if has_ref_epoch:
-                try:
-                    ref_epoch = float(row["ref_epoch"])
-                except (TypeError, ValueError):
-                    pass
+        # BP-RP colour, for modules/photometry.py's colour term. Gaia
+        # publishes it directly, but not every astroquery version returns
+        # the precomputed column, so it is recomputed from the two band
+        # magnitudes when only those are present. A star with no BP or RP
+        # photometry (faint, or blended in the low-resolution prism)
+        # simply has no colour and is excluded from the colour fit.
+        bp_rp: float | None = None
+        if has_bp_rp:
+            bp_rp = _finite_or_none(row, "bp_rp")
+        elif has_bp and has_rp:
+            bp = _finite_or_none(row, "phot_bp_mean_mag")
+            rp = _finite_or_none(row, "phot_rp_mean_mag")
+            if bp is not None and rp is not None:
+                bp_rp = bp - rp
 
-            # BP-RP colour, for modules/photometry.py's colour term. Gaia
-            # publishes it directly, but not every astroquery version returns
-            # the precomputed column, so it is recomputed from the two band
-            # magnitudes when only those are present. A star with no BP or RP
-            # photometry (faint, or blended in the low-resolution prism)
-            # simply has no colour and is excluded from the colour fit.
-            bp_rp: float | None = None
-            if has_bp_rp:
-                bp_rp = _finite_or_none(row, "bp_rp")
-            elif has_bp and has_rp:
-                bp = _finite_or_none(row, "phot_bp_mean_mag")
-                rp = _finite_or_none(row, "phot_rp_mean_mag")
-                if bp is not None and rp is not None:
-                    bp_rp = bp - rp
+        # Data-quality flags, for modules/photometry.py's zero-point
+        # reference screening. A star Gaia itself calls variable, or one
+        # whose astrometric solution is poor (high RUWE — usually an
+        # unresolved binary or a blend), is exactly what must not anchor
+        # a photometric calibration. None means "the catalog didn't say",
+        # which is treated as acceptable rather than as a failure.
+        ruwe = _finite_or_none(row, "ruwe") if has_ruwe else None
+        variable: bool | None = None
+        if has_var:
+            try:
+                variable = str(row["phot_variable_flag"]).strip().upper() == "VARIABLE"
+            except (TypeError, ValueError):
+                variable = None
+        duplicated: bool | None = None
+        if has_dup:
+            try:
+                duplicated = bool(row["duplicated_source"])
+            except (TypeError, ValueError):
+                duplicated = None
 
-            # Data-quality flags, for modules/photometry.py's zero-point
-            # reference screening. A star Gaia itself calls variable, or one
-            # whose astrometric solution is poor (high RUWE — usually an
-            # unresolved binary or a blend), is exactly what must not anchor
-            # a photometric calibration. None means "the catalog didn't say",
-            # which is treated as acceptable rather than as a failure.
-            ruwe = _finite_or_none(row, "ruwe") if has_ruwe else None
-            variable: bool | None = None
-            if has_var:
-                try:
-                    variable = str(row["phot_variable_flag"]).strip().upper() == "VARIABLE"
-                except (TypeError, ValueError):
-                    variable = None
-            duplicated: bool | None = None
-            if has_dup:
-                try:
-                    duplicated = bool(row["duplicated_source"])
-                except (TypeError, ValueError):
-                    duplicated = None
-
-            stars.append({
-                "ra":              float(row["ra"]),
-                "dec":             float(row["dec"]),
-                "source_id":       str(row["source_id"]),
-                "phot_g_mean_mag": mag_float,
-                "pmra":            pmra,
-                "pmdec":           pmdec,
-                "ref_epoch":       ref_epoch,
-                "bp_rp":           bp_rp,
-                "ruwe":            ruwe,
-                "variable":        variable,
-                "duplicated":      duplicated,
-            })
-
-        _cache_set(cache_key, stars)
-        _outcome.record("Gaia DR3", _outcome.OK)
-        logger.debug("Gaia DR3 query returned %d stars for ra=%.3f dec=%.3f", len(stars), ra_center, dec_center)
-        return stars
-
-    except Exception as exc:
-        logger.warning("Gaia DR3 query failed for ra=%.3f dec=%.3f: %s", ra_center, dec_center, exc)
-        _outcome.record("Gaia DR3", _outcome.FAILED)
-        return []
+        stars.append({
+            "ra":              float(row["ra"]),
+            "dec":             float(row["dec"]),
+            "source_id":       str(row["source_id"]),
+            "phot_g_mean_mag": mag_float,
+            "pmra":            pmra,
+            "pmdec":           pmdec,
+            "ref_epoch":       ref_epoch,
+            "bp_rp":           bp_rp,
+            "ruwe":            ruwe,
+            "variable":        variable,
+            "duplicated":      duplicated,
+        })
+    return stars
 
 
 def _propagate_to_epoch(gaia_stars: list[dict], obs_time: str | None) -> list[dict]:

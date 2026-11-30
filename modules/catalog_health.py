@@ -19,10 +19,16 @@ re-analysed for nothing, CATALOG_OUTAGE_FRAME_RETRIES times), a timeout or a
 refused connection means it is down. 2MASS and Pan-STARRS are VizieR tables, probed by one tiny query
 each; VizieR reports a broken or missing table as HTTP 200 with
 `QUERY_STATUS = ERROR` in the VOTable, which counts as down too (that is how
-a mirror says it does not carry the table).
+a mirror says it does not carry the table). So does an HTML page, whatever
+its status: none of these services answers its endpoint with HTML, but a
+host under maintenance does — the ESA Gaia archive answered every request
+with a 200 page during the DR4 release (2026-11-25 to 2026-12-02), Gaia
+counted as up, and each frame was analysed three times and registered
+DEGRADED instead of waiting. A VOSI availability document saying
+`<available>false</available>` is down too.
 
-A catalog with several configured sources (SIMBAD_SERVERS, TWOMASS_SOURCES,
-PANSTARRS_SOURCES — see catalog_matcher._sources) gets one probe per source
+A catalog with several configured sources (SIMBAD_SERVERS, GAIA_SOURCES,
+TWOMASS_SOURCES, PANSTARRS_SOURCES — see catalog_matcher._sources) gets one probe per source
 and one line in the report: up while any source answers, with the log
 saying which one serves it while a preferred one is down; the `error` of a
 catalog that is down names every source's failure.
@@ -34,6 +40,7 @@ nothing else waits for it.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -41,7 +48,7 @@ from dataclasses import dataclass
 import httpx
 
 import config
-from modules.catalog_matcher import _simbad
+from modules.catalog_matcher import _gaia, _simbad
 from modules.catalog_matcher._sources import GAIA_ARCHIVE, GAIA_ARCHIVE_LABEL, unique
 
 logger = logging.getLogger(__name__)
@@ -59,6 +66,8 @@ class Probe:
 
 
 _VIZIER_ERROR = 'name="QUERY_STATUS" value="ERROR"'
+# A VOSI availability document (TAP `/availability`) saying the service is off.
+_VOSI_UNAVAILABLE = re.compile(r"<(?:\w+:)?available>\s*false\s*<", re.IGNORECASE)
 # The Gaia DR3 probe and the `gaia` entries of TWOMASS_SOURCES/PANSTARRS_SOURCES
 # share this URL, sent once per check (`check_all()` probes each URL once). A
 # `SELECT TOP 1` from the copy tables would prove more, but takes 11 s on
@@ -86,7 +95,12 @@ def _table_probe(name: str, table: str, source: str) -> Probe:
     return _vizier_probe(name, table, source)
 
 
-_GAIA = Probe("Gaia DR3", _GAIA_ARCHIVE_URL)
+_GAIA = Probe("Gaia DR3", _GAIA_ARCHIVE_URL, source=_gaia.source_label(_gaia.ESA))
+_GAIA_ARI = Probe(
+    "Gaia DR3", "https://gaia.ari.uni-heidelberg.de/tap/availability", source=_gaia.source_label(_gaia.ARI),
+)
+# GAIA_SOURCES name → its probe; only the configured sources are probed.
+_GAIA_SOURCE_PROBES: dict[str, Probe] = {_gaia.ESA: _GAIA, _gaia.ARI: _GAIA_ARI}
 # The CDS probes, kept by name for tests.
 _SIMBAD = _simbad_probe("simbad.cds.unistra.fr")
 _2MASS = _vizier_probe("2MASS", "II/246/out", "vizier.cds.unistra.fr")
@@ -112,7 +126,7 @@ def probes() -> list[Probe]:
     is not reported as serving the catalog.
     """
     selected = [_simbad_probe(host) for host in _simbad.configured_servers()]
-    selected.append(_GAIA)
+    selected += [_GAIA_SOURCE_PROBES[s] for s in unique(config.GAIA_SOURCES) if s in _GAIA_SOURCE_PROBES]
     selected += [_table_probe("2MASS", "II/246/out", s) for s in unique(config.TWOMASS_SOURCES)]
     selected += [_table_probe("Pan-STARRS", "II/349/ps1", s) for s in unique(config.PANSTARRS_SOURCES)]
     selected += [_MPC_SOURCE_PROBES[name] for name in config.MPC_SOURCES if name in _MPC_SOURCE_PROBES]
@@ -136,8 +150,13 @@ def check(probe: Probe, client: httpx.Client) -> dict:
     latency_ms = int(round((time.monotonic() - started) * 1000))
     if response.status_code >= 500 or response.status_code == 404:
         return {"name": probe.name, "ok": False, "latency_ms": latency_ms, "error": f"HTTP {response.status_code}"}
+    if "html" in response.headers.get("content-type", "").lower():
+        return {"name": probe.name, "ok": False, "latency_ms": latency_ms,
+                "error": f"HTTP {response.status_code} with an HTML page, not the service"}
     if probe.error_marker is not None and probe.error_marker in response.text:
         return {"name": probe.name, "ok": False, "latency_ms": latency_ms, "error": "the service reported an error"}
+    if _VOSI_UNAVAILABLE.search(response.text):
+        return {"name": probe.name, "ok": False, "latency_ms": latency_ms, "error": "the service reports itself unavailable"}
     return {"name": probe.name, "ok": True, "latency_ms": latency_ms, "error": None}
 
 

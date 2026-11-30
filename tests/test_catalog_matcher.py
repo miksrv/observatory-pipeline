@@ -40,7 +40,7 @@ from astropy.table import Table
 
 import config
 import modules.catalog_matcher as cm
-from modules.catalog_matcher import _mpc, _sbident
+from modules.catalog_matcher import _gaia, _mpc, _sbident
 
 
 # ---------------------------------------------------------------------------
@@ -52,14 +52,19 @@ def clear_cache(monkeypatch):
     """Wipe the module-level cache before every test for isolation."""
     cm._cache.clear()
     _mpc._down_until.clear()
+    _gaia._rotation.down_until.clear()
     # A failed SkyBot query falls through to JPL's sb_ident: never over the
     # network in a test. TestJplSbident patches httpx.get itself.
     def _no_network(*args, **kwargs):
         raise RuntimeError("network disabled in tests")
     monkeypatch.setattr(_sbident.httpx, "get", _no_network)
+    # Likewise a failed ESA Gaia query falls through to ARI Heidelberg's TAP
+    # (httpx.post); TestGaiaSourceFallback patches _query_ari itself.
+    monkeypatch.setattr(_gaia.httpx, "post", _no_network)
     yield
     cm._cache.clear()
     _mpc._down_until.clear()
+    _gaia._rotation.down_until.clear()
 
 
 # Centre of a synthetic test field — chosen to keep delta_ra negligible
@@ -2511,3 +2516,112 @@ class TestCatalogOutcome:
         cm._query_panstarrs(_RA, -45.0, 1.0)  # no collector active: must not raise
         token = _outcome.start()
         assert _outcome.finish(token) == {}
+
+
+class TestGaiaSourceFallback:
+    """GAIA_SOURCES: the ESA archive first, ARI Heidelberg's copy when it fails."""
+
+    @pytest.fixture(autouse=True)
+    def _sources(self, monkeypatch):
+        monkeypatch.setattr(config, "GAIA_SOURCES", ("esa", "ari"))
+        monkeypatch.setattr(config, "CATALOG_SOURCE_COOLDOWN_SEC", 900.0)
+
+    _TABLE = Table({
+        "source_id": np.array([1551116168958929792], dtype=np.int64),
+        "ra": [201.57394441569767], "dec": [47.1], "phot_g_mean_mag": [15.2],
+        "pmra": [1.0], "pmdec": [-2.0], "ref_epoch": [2016.0], "bp_rp": [0.8],
+        "ruwe": [1.0], "phot_variable_flag": ["NOT_AVAILABLE"],
+        "duplicated_source": np.array([0], dtype=np.int16),
+    })
+
+    @staticmethod
+    def _votable(table: Table, status: str = "OK") -> bytes:
+        from astropy.io.votable import from_table
+        from astropy.io.votable.tree import Info
+        import io as _io
+        votable = from_table(table)
+        votable.resources[0].infos.append(Info(name="QUERY_STATUS", value=status))
+        buf = _io.BytesIO()
+        votable.to_xml(buf)
+        return buf.getvalue()
+
+    def test_esa_answers_and_ari_is_not_asked(self):
+        with patch("modules.catalog_matcher._gaia.Gaia") as esa, \
+                patch("modules.catalog_matcher._gaia._query_ari") as ari:
+            esa.cone_search.return_value.get_results.return_value = self._TABLE
+            stars = cm._query_gaia(201.5, 47.1, 1.0)
+        ari.assert_not_called()
+        assert stars[0]["source_id"] == "1551116168958929792"
+
+    def test_ari_answers_with_the_same_identity_when_esa_fails(self):
+        with patch("modules.catalog_matcher._gaia.Gaia") as esa, \
+                patch("modules.catalog_matcher._gaia._query_ari", return_value=self._TABLE) as ari:
+            esa.cone_search.side_effect = RuntimeError("HTML maintenance page")
+            stars = cm._query_gaia(201.5, 47.1, 1.0)
+        ari.assert_called_once()
+        assert stars[0]["source_id"] == "1551116168958929792"
+        assert stars[0]["duplicated"] is False and stars[0]["variable"] is False
+        assert stars[0]["pmra"] == 1.0 and stars[0]["bp_rp"] == 0.8
+
+    def test_a_failed_esa_is_asked_last_during_its_cooldown(self):
+        with patch("modules.catalog_matcher._gaia.Gaia") as esa, \
+                patch("modules.catalog_matcher._gaia._query_ari", return_value=self._TABLE):
+            esa.cone_search.side_effect = RuntimeError("down")
+            cm._query_gaia(201.5, 47.1, 1.0)
+            cm._query_gaia(101.5, 17.1, 1.0)
+        assert esa.cone_search.call_count == 1
+
+    def test_an_answer_without_gaia_columns_is_a_failed_source(self):
+        with patch("modules.catalog_matcher._gaia.Gaia") as esa, \
+                patch("modules.catalog_matcher._gaia._query_ari", return_value=self._TABLE):
+            esa.cone_search.return_value.get_results.return_value = Table({"html": ["<p>down</p>"]})
+            stars = cm._query_gaia(201.5, 47.1, 1.0)
+        assert stars[0]["source_id"] == "1551116168958929792"
+
+    def test_every_source_failing_returns_empty_and_caches_nothing(self):
+        with patch("modules.catalog_matcher._gaia.Gaia") as esa, \
+                patch("modules.catalog_matcher._gaia._query_ari", side_effect=RuntimeError("down")) as ari:
+            esa.cone_search.side_effect = RuntimeError("down")
+            assert cm._query_gaia(201.5, 47.1, 1.0) == []
+            assert cm._query_gaia(201.5, 47.1, 1.0) == []
+        assert esa.cone_search.call_count == 2 and ari.call_count == 2
+
+    def test_no_sources_disables_gaia(self, monkeypatch):
+        monkeypatch.setattr(config, "GAIA_SOURCES", ())
+        with patch("modules.catalog_matcher._gaia.Gaia") as esa:
+            assert cm._query_gaia(201.5, 47.1, 1.0) == []
+        esa.cone_search.assert_not_called()
+
+    def test_ari_query_reads_the_votable(self, monkeypatch):
+        sent = {}
+
+        def post(url, data, timeout):
+            sent.update(url=url, **data)
+            return httpx.Response(200, content=self._votable(self._TABLE), request=httpx.Request("POST", url))
+
+        monkeypatch.setattr(_gaia.httpx, "post", post)
+        table = _gaia._query_ari(201.5, 47.1, 1.2)
+        assert sent["url"] == _gaia._ARI_SYNC_URL
+        assert "FROM gaiadr3.gaia_source" in sent["QUERY"] and "CIRCLE('ICRS', 201.500000, 47.100000, 1.200000)" in sent["QUERY"]
+        assert int(table["source_id"][0]) == 1551116168958929792
+
+    @pytest.mark.parametrize("status", ["ERROR", "OVERFLOW"])
+    def test_an_ari_error_or_overflow_raises(self, monkeypatch, status):
+        content = self._votable(self._TABLE, status)
+        monkeypatch.setattr(
+            _gaia.httpx, "post",
+            lambda url, data, timeout: httpx.Response(200, content=content, request=httpx.Request("POST", url)),
+        )
+        with pytest.raises(_gaia.GaiaQueryFailed):
+            _gaia._query_ari(201.5, 47.1, 1.2)
+
+    def test_an_ari_html_page_raises(self, monkeypatch):
+        monkeypatch.setattr(
+            _gaia.httpx, "post",
+            lambda url, data, timeout: httpx.Response(
+                200, content=b"<!doctype html><html><body>maintenance</body></html>",
+                headers={"content-type": "text/html"}, request=httpx.Request("POST", url),
+            ),
+        )
+        with pytest.raises(Exception):
+            _gaia._query_ari(201.5, 47.1, 1.2)
