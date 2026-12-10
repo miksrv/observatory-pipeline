@@ -671,3 +671,30 @@ class TestRunGain:
         bogus = await self._recover(monkeypatch, {"GAIN": 120.0}, min_snr=0.0)
 
         assert bogus[0]["flux_err"] == pytest.approx(plain[0]["flux_err"])
+
+
+class TestBlendLookup:
+    """_blend_lookup() searches a k-d tree over unit vectors: neighbours across
+    RA 0/360 and near the pole are still found, and the exact radius decides."""
+
+    def test_a_neighbour_across_ra_zero_blends(self):
+        from modules.forced_photometry import _blend_lookup
+
+        is_blended = _blend_lookup([(359.9995, 0.0), (0.0005, 0.0)], 6.0)  # 3.6" apart
+
+        assert is_blended(359.9995, 0.0) is True
+
+    def test_a_neighbour_just_outside_the_radius_does_not(self):
+        from modules.forced_photometry import _blend_lookup
+
+        is_blended = _blend_lookup([(10.0, 89.9), (10.0, 89.9 + 6.05 / 3600)], 6.0)
+
+        assert is_blended(10.0, 89.9) is False
+        assert _blend_lookup([(10.0, 89.9), (10.0, 89.9 + 5.95 / 3600)], 6.0)(10.0, 89.9) is True
+
+    def test_a_corrupt_entry_does_not_disable_the_check(self):
+        from modules.forced_photometry import _blend_lookup
+
+        is_blended = _blend_lookup([(10.0, 10.0), (10.0, 10.0001), (float("nan"), 3.0)], 6.0)
+
+        assert is_blended(10.0, 10.0) is True

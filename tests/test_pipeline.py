@@ -1968,6 +1968,50 @@ class TestDedupeUncataloguedSubtractionPair:
 
         assert len(result) == 2
 
+    def test_a_pair_across_ra_zero_collapses(self):
+        """The neighbour search runs on unit vectors, so RA 359.9999 and
+        0.0001 (0.7" apart at the equator) are still one pair."""
+        normal_detection = {"ra": 359.9999, "dec": 0.0, "catalog_name": None, "flux": 200.0,
+                            "_from_subtraction": False}
+        subtraction_candidate = {"ra": 0.0001, "dec": 0.0, "catalog_name": None, "flux": 100.0,
+                                 "_from_subtraction": True}
+
+        result = pipeline._dedupe_uncatalogued_subtraction_pair(
+            [subtraction_candidate, normal_detection], {}
+        )
+
+        assert result == [normal_detection]
+
+    def test_a_source_without_a_finite_position_is_kept_and_does_not_raise(self):
+        normal_detection = {"ra": 10.0, "dec": 10.0, "catalog_name": None, "flux": 200.0,
+                            "_from_subtraction": False}
+        subtraction_candidate = {"ra": 10.0, "dec": 10.0001, "catalog_name": None, "flux": 100.0,
+                                 "_from_subtraction": True}
+        broken = {"ra": float("nan"), "dec": None, "catalog_name": None, "flux": 50.0,
+                  "_from_subtraction": True}
+
+        result = pipeline._dedupe_uncatalogued_subtraction_pair(
+            [broken, normal_detection, subtraction_candidate], {}
+        )
+
+        assert result == [broken, normal_detection]
+
+    def test_a_crowded_frame_takes_well_under_a_second(self):
+        """An Ha nebula frame had ~2700 uncatalogued detections: the pairwise
+        SkyCoord comparison took 16 min."""
+        import random
+        import time
+
+        rng = random.Random(7)
+        sources = [
+            {"ra": 314.0 + rng.uniform(-1, 1), "dec": 31.7 + rng.uniform(-1, 1), "catalog_name": None,
+             "flux": rng.uniform(1, 100), "_from_subtraction": rng.random() < 0.4}
+            for _ in range(3000)
+        ]
+        start = time.perf_counter()
+        pipeline._dedupe_uncatalogued_subtraction_pair(sources, {})
+        assert time.perf_counter() - start < 5.0
+
     def test_two_ordinary_detections_close_together_are_not_merged(self):
         """Two non-subtraction uncatalogued detections sitting close
         together might genuinely be two faint objects in a crowded field —

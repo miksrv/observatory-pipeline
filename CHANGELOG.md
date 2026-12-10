@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.1
+
+### Patch Changes
+
+- ANALYZE: pairing an uncatalogued detection with its own subtraction candidate uses a k-d tree instead of comparing every pair: an Ha nebula frame with ~2700 uncatalogued detections spent 16 min in this step, now well under a second. The result is the same
+- Forced photometry: the blend check finds a target's neighbours with a k-d tree instead of measuring the distance to every catalog star in the field, as its docstring already claimed. With up to 200 000 Gaia stars per field since 1.8.0 that scan took tens of minutes on a Milky Way frame. The result is the same
+
 ## 1.8.0
 
 ### Minor Changes
