@@ -5,7 +5,7 @@ All external catalog calls are mocked on the specific per-catalog submodule
 they're imported/defined in — never on the top-level package — since
 _match.py's own match() calls each catalog through a qualified submodule
 reference (see that module's docstring):
-    patch("modules.catalog_matcher._gaia.Gaia")
+    patch("modules.catalog_matcher._gaia._query_esa", return_value=table)
     patch("modules.catalog_matcher._simbad.Simbad")
     patch("modules.catalog_matcher._mpc._query_mpc", ...)
     patch("modules.catalog_matcher._simbad._query_simbad", ...)
@@ -40,7 +40,7 @@ from astropy.table import Table
 
 import config
 import modules.catalog_matcher as cm
-from modules.catalog_matcher import _gaia, _mpc, _sbident
+from modules.catalog_matcher import _gaia, _mpc, _sbident, _tap
 
 
 # ---------------------------------------------------------------------------
@@ -48,8 +48,14 @@ from modules.catalog_matcher import _gaia, _mpc, _sbident
 # ---------------------------------------------------------------------------
 
 @pytest.fixture(autouse=True)
-def clear_cache(monkeypatch):
-    """Wipe the module-level cache before every test for isolation."""
+def clear_cache(monkeypatch, tmp_path):
+    """Wipe the module-level cache before every test for isolation.
+
+    The disk cache goes to the test's own directory: in the Docker image the
+    default CATALOG_CACHE_DIR exists, and one test's answer was read back by
+    the next one instead of its mock.
+    """
+    monkeypatch.setattr(config, "CATALOG_CACHE_DIR", str(tmp_path / "catalog_cache"))
     cm._cache.clear()
     _mpc._down_until.clear()
     _gaia._rotation.down_until.clear()
@@ -58,9 +64,10 @@ def clear_cache(monkeypatch):
     def _no_network(*args, **kwargs):
         raise RuntimeError("network disabled in tests")
     monkeypatch.setattr(_sbident.httpx, "get", _no_network)
-    # Likewise a failed ESA Gaia query falls through to ARI Heidelberg's TAP
-    # (httpx.post); TestGaiaSourceFallback patches _query_ari itself.
-    monkeypatch.setattr(_gaia.httpx, "post", _no_network)
+    # Likewise a failed ESA Gaia query falls through to ARI Heidelberg's TAP,
+    # and every TAP query is an httpx.post; TestGaiaSourceFallback patches
+    # _query_esa/_query_ari themselves.
+    monkeypatch.setattr(_tap.httpx, "post", _no_network)
     yield
     cm._cache.clear()
     _mpc._down_until.clear()
@@ -125,10 +132,9 @@ def _mpc_table(ra: float, dec: float, designation: str = "2019 XY3") -> Table:
     })
 
 
-def _mock_gaia_job(table: Table) -> MagicMock:
-    job = MagicMock()
-    job.get_results.return_value = table
-    return job
+def _esa_answer(table: Table) -> Table:
+    """What `_gaia._query_esa()` returns: the astropy Table itself."""
+    return table
 
 
 # ---------------------------------------------------------------------------
@@ -142,11 +148,8 @@ def _offset_ra(ra: float, dec: float, arcsec: float) -> tuple[float, float]:
 
 
 def _queried_radius_deg(mock_gaia) -> float:
-    """The radius, in degrees, of the most recent Gaia cone_search call."""
-    radius = mock_gaia.cone_search.call_args.kwargs.get("radius")
-    if radius is None:
-        radius = mock_gaia.cone_search.call_args.args[1]
-    return radius.to(u.deg).value
+    """The radius, in degrees, of the most recent `_query_esa` call (patched as `mock_gaia`)."""
+    return mock_gaia.call_args.args[2]
 
 
 def _offset_ra_exact(ra: float, dec: float, arcsec: float) -> tuple[float, float]:
@@ -268,14 +271,13 @@ class TestCacheTileGeometry:
         what a key is supposed to mean.
         """
         table = _gaia_table(_RA, _DEC)
-        with patch("modules.catalog_matcher._gaia.Gaia") as mock_gaia:
-            mock_gaia.cone_search.return_value = _mock_gaia_job(table)
+        with patch("modules.catalog_matcher._gaia._query_esa", return_value=table) as mock_gaia:
             cm._query_gaia(_RA, _DEC, 1.0)
 
-        coord = mock_gaia.cone_search.call_args.args[0]
+        ra, dec = mock_gaia.call_args.args[:2]
         key_ra, key_dec = cm._cache_position(_RA, _DEC)
-        assert coord.ra.deg == pytest.approx(key_ra)
-        assert coord.dec.deg == pytest.approx(key_dec)
+        assert ra == pytest.approx(key_ra)
+        assert dec == pytest.approx(key_dec)
 
     def test_every_frame_in_the_tile_is_inside_the_queried_circle(self):
         """
@@ -293,12 +295,11 @@ class TestCacheTileGeometry:
 
     def test_two_frames_in_one_tile_make_one_query(self):
         table = _gaia_table(_RA, _DEC)
-        with patch("modules.catalog_matcher._gaia.Gaia") as mock_gaia:
-            mock_gaia.cone_search.return_value = _mock_gaia_job(table)
+        with patch("modules.catalog_matcher._gaia._query_esa", return_value=table) as mock_gaia:
             cm._query_gaia(_RA, _DEC, 1.0)
             cm._query_gaia(_RA + 0.02, _DEC - 0.02, 1.0)
 
-        assert mock_gaia.cone_search.call_count == 1
+        assert mock_gaia.call_count == 1
 
     def test_the_fov_bucket_rounds_up(self):
         """
@@ -320,14 +321,13 @@ class TestCacheTileGeometry:
         cone instead of inheriting the narrower one's.
         """
         table = _gaia_table(_RA, _DEC)
-        with patch("modules.catalog_matcher._gaia.Gaia") as mock_gaia:
-            mock_gaia.cone_search.return_value = _mock_gaia_job(table)
+        with patch("modules.catalog_matcher._gaia._query_esa", return_value=table) as mock_gaia:
             cm._query_gaia(_RA, _DEC, 0.96)
             narrow = _queried_radius_deg(mock_gaia)
             cm._query_gaia(_RA, _DEC, 1.04)
             wide = _queried_radius_deg(mock_gaia)
 
-        assert mock_gaia.cone_search.call_count == 2
+        assert mock_gaia.call_count == 2
         assert wide > narrow
 
     def test_the_queried_cone_covers_the_widest_frame_in_its_bucket(self):
@@ -339,8 +339,7 @@ class TestCacheTileGeometry:
         bucket = cm._cache_fov_deg(fov_deg)
         table = _gaia_table(_RA, _DEC)
 
-        with patch("modules.catalog_matcher._gaia.Gaia") as mock_gaia:
-            mock_gaia.cone_search.return_value = _mock_gaia_job(table)
+        with patch("modules.catalog_matcher._gaia._query_esa", return_value=table) as mock_gaia:
             cm._query_gaia(_RA, _DEC, fov_deg)
             queried_deg = _queried_radius_deg(mock_gaia)
 
@@ -350,12 +349,11 @@ class TestCacheTileGeometry:
 
     def test_two_frames_in_one_fov_bucket_make_one_query(self):
         table = _gaia_table(_RA, _DEC)
-        with patch("modules.catalog_matcher._gaia.Gaia") as mock_gaia:
-            mock_gaia.cone_search.return_value = _mock_gaia_job(table)
+        with patch("modules.catalog_matcher._gaia._query_esa", return_value=table) as mock_gaia:
             cm._query_gaia(_RA, _DEC, 0.96)
             cm._query_gaia(_RA, _DEC, 0.92)
 
-        assert mock_gaia.cone_search.call_count == 1
+        assert mock_gaia.call_count == 1
 
     def test_the_skybot_key_separates_frames_of_different_widths(self):
         """
@@ -882,8 +880,8 @@ class TestGaiaMatching:
 
     def test_gaia_error_returns_empty_list(self):
         """If the Gaia query raises, _query_gaia returns []."""
-        with patch("modules.catalog_matcher._gaia.Gaia") as mock_gaia:
-            mock_gaia.cone_search.side_effect = RuntimeError("network timeout")
+        with patch("modules.catalog_matcher._gaia._query_esa") as mock_gaia:
+            mock_gaia.side_effect = RuntimeError("network timeout")
             result = cm._query_gaia(_RA, _DEC, 1.0)
 
         assert result == []
@@ -897,8 +895,7 @@ class TestGaiaMatching:
             "source_id":       [1,     2],
             "phot_g_mean_mag": [14.0,  float("nan")],
         })
-        with patch("modules.catalog_matcher._gaia.Gaia") as mock_gaia:
-            mock_gaia.cone_search.return_value = _mock_gaia_job(table)
+        with patch("modules.catalog_matcher._gaia._query_esa", return_value=table) as mock_gaia:
             result = cm._query_gaia(_RA, _DEC, 1.0)
 
         assert len(result) == 1
@@ -1401,7 +1398,7 @@ class TestMatchOrchestrator:
 
     def _make_gaia_mock(self, table: Table) -> MagicMock:
         mock = MagicMock()
-        mock.cone_search.return_value = _mock_gaia_job(table)
+        mock.query_esa.return_value = _esa_answer(table)
         return mock
 
     def _make_simbad_mock(self, table: Table | None) -> MagicMock:
@@ -1417,7 +1414,7 @@ class TestMatchOrchestrator:
 
         gaia_t = _gaia_table(_RA + 10, _DEC + 10)   # far away — no matches
         with (
-            patch("modules.catalog_matcher._gaia.Gaia", self._make_gaia_mock(gaia_t)),
+            patch("modules.catalog_matcher._gaia._query_esa", self._make_gaia_mock(gaia_t).query_esa),
             patch("modules.catalog_matcher._simbad.Simbad", self._make_simbad_mock(None)),
             patch("modules.catalog_matcher._mpc._query_mpc", return_value=[]),
         ):
@@ -1438,7 +1435,7 @@ class TestMatchOrchestrator:
 
         gaia_t = _gaia_table(_RA + 10, _DEC + 10)
         with (
-            patch("modules.catalog_matcher._gaia.Gaia", self._make_gaia_mock(gaia_t)),
+            patch("modules.catalog_matcher._gaia._query_esa", self._make_gaia_mock(gaia_t).query_esa),
             patch("modules.catalog_matcher._simbad.Simbad", self._make_simbad_mock(None)),
             patch("modules.catalog_matcher._mpc._query_mpc", return_value=[]) as mock_mpc,
         ):
@@ -1452,7 +1449,7 @@ class TestMatchOrchestrator:
 
         gaia_t = _gaia_table(_RA + 10, _DEC + 10)
         with (
-            patch("modules.catalog_matcher._gaia.Gaia", self._make_gaia_mock(gaia_t)),
+            patch("modules.catalog_matcher._gaia._query_esa", self._make_gaia_mock(gaia_t).query_esa),
             patch("modules.catalog_matcher._simbad.Simbad", self._make_simbad_mock(None)),
             patch("modules.catalog_matcher._mpc._query_mpc", return_value=[]) as mock_mpc,
         ):
@@ -1466,7 +1463,7 @@ class TestMatchOrchestrator:
 
         gaia_t = _gaia_table(_RA + 10, _DEC + 10)
         with (
-            patch("modules.catalog_matcher._gaia.Gaia", self._make_gaia_mock(gaia_t)),
+            patch("modules.catalog_matcher._gaia._query_esa", self._make_gaia_mock(gaia_t).query_esa),
             patch("modules.catalog_matcher._simbad.Simbad", self._make_simbad_mock(None)),
             patch("modules.catalog_matcher._mpc._query_mpc", return_value=[]),
         ):
@@ -1488,7 +1485,7 @@ class TestMatchOrchestrator:
         # Instead, bypass _query_simbad by testing _match_simbad runs at all.
         # Easiest: make Simbad return None (no crash) and verify result has keys.
         mock_gaia = MagicMock()
-        mock_gaia.cone_search.side_effect = RuntimeError("Gaia is down")
+        mock_gaia.query_esa.side_effect = RuntimeError("Gaia is down")
 
         mock_simbad_cls = MagicMock()
         mock_simbad_instance = MagicMock()
@@ -1496,7 +1493,7 @@ class TestMatchOrchestrator:
         mock_simbad_cls.return_value = mock_simbad_instance
 
         with (
-            patch("modules.catalog_matcher._gaia.Gaia", mock_gaia),
+            patch("modules.catalog_matcher._gaia._query_esa", mock_gaia.query_esa),
             patch("modules.catalog_matcher._simbad.Simbad", mock_simbad_cls),
             patch("modules.catalog_matcher._mpc._query_mpc", return_value=[]),
         ):
@@ -1518,26 +1515,26 @@ class TestMatchOrchestrator:
         gaia_t = _gaia_table(_RA + 10, _DEC + 10)   # far → no match, just count calls
 
         mock_gaia = MagicMock()
-        mock_gaia.cone_search.return_value = _mock_gaia_job(gaia_t)
+        mock_gaia.query_esa.return_value = _esa_answer(gaia_t)
 
         with (
-            patch("modules.catalog_matcher._gaia.Gaia", mock_gaia),
+            patch("modules.catalog_matcher._gaia._query_esa", mock_gaia.query_esa),
             patch("modules.catalog_matcher._simbad.Simbad", self._make_simbad_mock(None)),
             patch("modules.catalog_matcher._mpc._query_mpc", return_value=[]),
         ):
             await cm.match(sources_run1, _FRAME_META)
             await cm.match(sources_run2, _FRAME_META)
 
-        # cone_search must have been called exactly once despite two match() calls
-        assert mock_gaia.cone_search.call_count == 1
+        # the Gaia query must have been called exactly once despite two match() calls
+        assert mock_gaia.query_esa.call_count == 1
 
     async def test_empty_sources_returns_empty_list(self):
         """match() with an empty source list must return an empty list."""
         mock_gaia = MagicMock()
-        mock_gaia.cone_search.return_value = _mock_gaia_job(_gaia_table(_RA, _DEC))
+        mock_gaia.query_esa.return_value = _esa_answer(_gaia_table(_RA, _DEC))
 
         with (
-            patch("modules.catalog_matcher._gaia.Gaia", mock_gaia),
+            patch("modules.catalog_matcher._gaia._query_esa", mock_gaia.query_esa),
             patch("modules.catalog_matcher._simbad.Simbad", self._make_simbad_mock(None)),
             patch("modules.catalog_matcher._mpc._query_mpc", return_value=[]),
         ):
@@ -1551,7 +1548,7 @@ class TestMatchOrchestrator:
         gaia_t = _gaia_table(ra=_RA, dec=_DEC, source_id=42, mag=12.3)
 
         with (
-            patch("modules.catalog_matcher._gaia.Gaia", self._make_gaia_mock(gaia_t)),
+            patch("modules.catalog_matcher._gaia._query_esa", self._make_gaia_mock(gaia_t).query_esa),
             patch("modules.catalog_matcher._simbad.Simbad", self._make_simbad_mock(None)),
             patch("modules.catalog_matcher._mpc._query_mpc", return_value=[]),
         ):
@@ -1796,8 +1793,7 @@ class TestGaiaProperMotionFields:
             "pmdec":           [-4.5],
             "ref_epoch":       [2016.0],
         })
-        with patch("modules.catalog_matcher._gaia.Gaia") as mock_gaia:
-            mock_gaia.cone_search.return_value = _mock_gaia_job(table)
+        with patch("modules.catalog_matcher._gaia._query_esa", return_value=table) as mock_gaia:
             result = cm._query_gaia(_RA, _DEC, 1.0)
 
         assert len(result) == 1
@@ -1809,8 +1805,7 @@ class TestGaiaProperMotionFields:
         """The existing 4-column mock table (no pmra/pmdec/ref_epoch) must
         still work — pmra/pmdec fall back to None, ref_epoch to 2016.0."""
         table = _gaia_table(_RA, _DEC)
-        with patch("modules.catalog_matcher._gaia.Gaia") as mock_gaia:
-            mock_gaia.cone_search.return_value = _mock_gaia_job(table)
+        with patch("modules.catalog_matcher._gaia._query_esa", return_value=table) as mock_gaia:
             result = cm._query_gaia(_RA, _DEC, 1.0)
 
         assert len(result) == 1
@@ -1828,8 +1823,7 @@ class TestGaiaProperMotionFields:
             "pmdec":           [float("nan")],
             "ref_epoch":       [2016.0],
         })
-        with patch("modules.catalog_matcher._gaia.Gaia") as mock_gaia:
-            mock_gaia.cone_search.return_value = _mock_gaia_job(table)
+        with patch("modules.catalog_matcher._gaia._query_esa", return_value=table) as mock_gaia:
             result = cm._query_gaia(_RA, _DEC, 1.0)
 
         assert result[0]["pmra"] is None
@@ -1849,8 +1843,7 @@ class TestGaiaProperMotionFields:
 class TestPublicCatalogAccessors:
     def test_get_gaia_stars_delegates_to_query_gaia(self):
         table = _gaia_table(_RA, _DEC, source_id=42, mag=12.3)
-        with patch("modules.catalog_matcher._gaia.Gaia") as mock_gaia:
-            mock_gaia.cone_search.return_value = _mock_gaia_job(table)
+        with patch("modules.catalog_matcher._gaia._query_esa", return_value=table) as mock_gaia:
             result = cm.get_gaia_stars(_RA, _DEC, 1.0)
 
         assert len(result) == 1
@@ -1863,10 +1856,10 @@ class TestPublicCatalogAccessors:
         """
         table = _gaia_table(_RA + 10, _DEC + 10)  # far — no matches, just count calls
         mock_gaia = MagicMock()
-        mock_gaia.cone_search.return_value = _mock_gaia_job(table)
+        mock_gaia.query_esa.return_value = _esa_answer(table)
 
         with (
-            patch("modules.catalog_matcher._gaia.Gaia", mock_gaia),
+            patch("modules.catalog_matcher._gaia._query_esa", mock_gaia.query_esa),
             patch("modules.catalog_matcher._simbad._query_simbad", return_value=[]),
             patch("modules.catalog_matcher._2mass._query_2mass", return_value=[]),
             patch("modules.catalog_matcher._panstarrs._query_panstarrs", return_value=[]),
@@ -1875,7 +1868,7 @@ class TestPublicCatalogAccessors:
             await cm.match([_make_source()], _FRAME_META)
             cm.get_gaia_stars(_FRAME_META["ra_center"], _FRAME_META["dec_center"], _FRAME_META["fov_deg"])
 
-        assert mock_gaia.cone_search.call_count == 1
+        assert mock_gaia.query_esa.call_count == 1
 
     def test_get_mpc_objects_delegates_to_query_mpc(self):
         with patch("modules.catalog_matcher._mpc._query_mpc", return_value=[{"designation": "2019 XY3"}]) as mock_query:
@@ -1989,13 +1982,13 @@ class TestGaiaProperMotionPropagation:
             "ref_epoch":       [2016.0],
         })
         mock_gaia = MagicMock()
-        mock_gaia.cone_search.return_value = _mock_gaia_job(table)
+        mock_gaia.query_esa.return_value = _esa_answer(table)
 
         sources = [_make_source(detected_ra, detected_dec)]
         frame_meta = dict(_FRAME_META, obs_time="2024-01-01T00:00:00")
 
         with (
-            patch("modules.catalog_matcher._gaia.Gaia", mock_gaia),
+            patch("modules.catalog_matcher._gaia._query_esa", mock_gaia.query_esa),
             patch("modules.catalog_matcher._simbad._query_simbad", return_value=[]),
             patch("modules.catalog_matcher._2mass._query_2mass", return_value=[]),
             patch("modules.catalog_matcher._panstarrs._query_panstarrs", return_value=[]),
@@ -2188,12 +2181,12 @@ def _vizier_class(down: set[str], tables: dict[str, Table | None]):
 
 
 def _gaia_archive_class(table: Table | None):
-    """A stand-in for astroquery's Gaia: `launch_job(query).get_results()` is `table`, or raises when None."""
+    """A stand-in for `_tap.query()` as `_gaia_archive` calls it: `table`, or a failure when None."""
     gaia = MagicMock()
     if table is None:
-        gaia.launch_job.side_effect = ConnectionError("Error 408: Job timeout/aborted.")
+        gaia.tap_query.side_effect = ConnectionError("Error 408: Job timeout/aborted.")
     else:
-        gaia.launch_job.return_value.get_results.return_value = table
+        gaia.tap_query.return_value = table
     return gaia
 
 
@@ -2214,11 +2207,11 @@ class TestTwomassSourceFallback:
     def test_cds_answers_and_nothing_else_is_asked(self):
         viz = _vizier_class(set(), {_CDS_VIZIER: self._CDS_TABLE})
         gaia = _gaia_archive_class(None)
-        with patch("modules.catalog_matcher._2mass.Vizier", viz), patch("modules.catalog_matcher._gaia_archive.Gaia", gaia):
+        with patch("modules.catalog_matcher._2mass.Vizier", viz), patch("modules.catalog_matcher._gaia_archive._tap_query", gaia.tap_query):
             stars = cm._query_2mass(23.45, 30.62, 1.0)
         assert viz.asked == [_CDS_VIZIER]
         assert stars == [{"ra": 23.450391, "dec": 30.618008, "designation": "01334809+3037048", "jmag": 16.756}]
-        gaia.launch_job.assert_not_called()
+        gaia.tap_query.assert_not_called()
 
     def test_the_mirror_answers_when_cds_fails_with_the_same_designation(self):
         viz = _vizier_class({_CDS_VIZIER}, {_IDIA_VIZIER: self._IDIA_TABLE})
@@ -2230,11 +2223,11 @@ class TestTwomassSourceFallback:
     def test_the_gaia_archive_answers_when_every_vizier_host_fails(self):
         viz = _vizier_class({_CDS_VIZIER, _IDIA_VIZIER}, {})
         gaia = _gaia_archive_class(self._ARCHIVE_TABLE)
-        with patch("modules.catalog_matcher._2mass.Vizier", viz), patch("modules.catalog_matcher._gaia_archive.Gaia", gaia):
+        with patch("modules.catalog_matcher._2mass.Vizier", viz), patch("modules.catalog_matcher._gaia_archive._tap_query", gaia.tap_query):
             stars = cm._query_2mass(23.45, 30.62, 1.0)
         assert viz.asked == [_CDS_VIZIER, _IDIA_VIZIER]
         assert stars == [{"ra": 23.450391, "dec": 30.618008, "designation": "01334809+3037048", "jmag": 16.756}]
-        query = gaia.launch_job.call_args.args[0]
+        query = gaia.tap_query.call_args.args[1]
         assert "gaiadr1.tmass_original_valid" in query and "j_m IS NOT NULL" in query
 
     def test_a_failed_host_is_asked_last_during_its_cooldown(self):
@@ -2247,10 +2240,10 @@ class TestTwomassSourceFallback:
     def test_every_source_failing_returns_empty_and_caches_nothing(self):
         viz = _vizier_class({_CDS_VIZIER, _IDIA_VIZIER}, {})
         gaia = _gaia_archive_class(None)
-        with patch("modules.catalog_matcher._2mass.Vizier", viz), patch("modules.catalog_matcher._gaia_archive.Gaia", gaia):
+        with patch("modules.catalog_matcher._2mass.Vizier", viz), patch("modules.catalog_matcher._gaia_archive._tap_query", gaia.tap_query):
             assert cm._query_2mass(23.45, 30.62, 1.0) == []
             assert cm._query_2mass(23.45, 30.62, 1.0) == []
-        assert len(viz.asked) == 4 and gaia.launch_job.call_count == 2
+        assert len(viz.asked) == 4 and gaia.tap_query.call_count == 2
 
     @pytest.mark.parametrize("ra,dec,expected", [
         (23.450391, 30.618008, "01334809+3037048"),
@@ -2282,39 +2275,40 @@ class TestPanstarrsSourceFallback:
     def test_cds_answers_and_the_archive_is_not_asked(self):
         viz = _vizier_class(set(), {_CDS_VIZIER: self._CDS_TABLE})
         gaia = _gaia_archive_class(None)
-        with patch("modules.catalog_matcher._panstarrs.Vizier", viz), patch("modules.catalog_matcher._gaia_archive.Gaia", gaia):
+        with patch("modules.catalog_matcher._panstarrs.Vizier", viz), patch("modules.catalog_matcher._gaia_archive._tap_query", gaia.tap_query):
             sources = cm._query_panstarrs(23.45, 30.62, 1.0)
         assert viz.asked == [_CDS_VIZIER]
         assert sources == [{"ra": 23.482012, "dec": 30.650686, "obj_id": "144780234817881216", "rmag": 18.4405}]
-        gaia.launch_job.assert_not_called()
+        gaia.tap_query.assert_not_called()
 
     def test_the_gaia_archive_answers_when_cds_fails_with_the_same_obj_id(self):
         viz = _vizier_class({_CDS_VIZIER}, {})
         gaia = _gaia_archive_class(self._ARCHIVE_TABLE)
-        with patch("modules.catalog_matcher._panstarrs.Vizier", viz), patch("modules.catalog_matcher._gaia_archive.Gaia", gaia):
+        with patch("modules.catalog_matcher._panstarrs.Vizier", viz), patch("modules.catalog_matcher._gaia_archive._tap_query", gaia.tap_query):
             sources = cm._query_panstarrs(23.45, 30.62, 1.0)
         # The row without a magnitude is dropped, as VizieR's would be.
         assert sources == [{"ra": 23.482012, "dec": 30.650686, "obj_id": "144780234817881216", "rmag": 18.4405}]
-        query = gaia.launch_job.call_args.args[0]
+        query = gaia.tap_query.call_args.args[1]
         assert "gaiadr2.panstarrs1_original_valid" in query and "r_mean_psf_mag IS NOT NULL" in query
 
     def test_every_source_failing_returns_empty_and_caches_nothing(self):
         viz = _vizier_class({_CDS_VIZIER}, {})
         gaia = _gaia_archive_class(None)
-        with patch("modules.catalog_matcher._panstarrs.Vizier", viz), patch("modules.catalog_matcher._gaia_archive.Gaia", gaia):
+        with patch("modules.catalog_matcher._panstarrs.Vizier", viz), patch("modules.catalog_matcher._gaia_archive._tap_query", gaia.tap_query):
             assert cm._query_panstarrs(23.45, 30.62, 1.0) == []
             assert cm._query_panstarrs(23.45, 30.62, 1.0) == []
-        assert len(viz.asked) == 2 and gaia.launch_job.call_count == 2
+        assert len(viz.asked) == 2 and gaia.tap_query.call_count == 2
 
     def test_an_archive_cone_cut_at_the_row_cap_is_a_failed_source(self, monkeypatch):
         """An unsorted partial answer must not be cached as the complete catalog."""
         monkeypatch.setattr(_gaia_archive, "_ROW_LIMIT", 2)
         viz = _vizier_class({_CDS_VIZIER}, {})
-        gaia = _gaia_archive_class(self._ARCHIVE_TABLE)   # exactly _ROW_LIMIT rows
-        with patch("modules.catalog_matcher._panstarrs.Vizier", viz), patch("modules.catalog_matcher._gaia_archive.Gaia", gaia):
+        gaia = _gaia_archive_class(None)
+        gaia.tap_query.side_effect = _tap.TapOverflow("MAXREC reached")
+        with patch("modules.catalog_matcher._panstarrs.Vizier", viz), patch("modules.catalog_matcher._gaia_archive._tap_query", gaia.tap_query):
             assert cm._query_panstarrs(23.45, 30.62, 1.0) == []
             assert cm._query_panstarrs(23.45, 30.62, 1.0) == []
-        assert gaia.launch_job.call_count == 2   # nothing cached
+        assert gaia.tap_query.call_count == 2   # nothing cached
         assert "gaia" in _panstarrs._rotation.down_until
 
     def test_no_source_turns_panstarrs_matching_off_without_caching(self, monkeypatch):
@@ -2334,74 +2328,41 @@ class TestPanstarrsSourceFallback:
 
 
 class TestGaiaArchiveCone:
-    def test_the_query_is_a_capped_cone_over_the_archive_copy(self):
+    def test_the_query_is_a_cone_over_the_archive_copy(self):
         query = _gaia_archive._cone_query(
             "gaiadr2.panstarrs1_original_valid", ["obj_id", "ra", "dec", "r_mean_psf_mag"], "r_mean_psf_mag",
             23.4621, 30.6599, 0.75,
         )
-        assert query.startswith(f"SELECT TOP {_gaia_archive._ROW_LIMIT} obj_id, ra, dec, r_mean_psf_mag FROM gaiadr2.panstarrs1_original_valid")
+        assert query.startswith("SELECT obj_id, ra, dec, r_mean_psf_mag FROM gaiadr2.panstarrs1_original_valid")
+        # No TOP: a TOP equal to MAXREC could never report overflow.
+        assert "TOP" not in query
         assert "CIRCLE('ICRS', 23.462100, 30.659900, 0.750000)" in query
         # Sorting by magnitude is what makes even a sparse field time out.
         assert "ORDER BY" not in query
 
 
-class TestGaiaArchiveSocketTimeout:
-    """
-    astroquery's TAP client opens plain `http.client` connections without a
-    timeout; `_gaia._bound_archive_sockets()` hooks them on the shared `Gaia`
-    client. These run against the installed astroquery, so a change in its
-    internals fails here rather than silently in production. No connection
-    is actually opened — `http.client` connects lazily.
-    """
+    def test_the_cone_is_asked_over_the_esa_endpoint_with_an_explicit_maxrec(self, monkeypatch):
+        monkeypatch.setattr(_gaia_archive, "_ROW_LIMIT", 2)
+        gaia = _gaia_archive_class(Table({"obj_id": [1], "ra": [1.0], "dec": [2.0], "r_mean_psf_mag": [18.0]}))
+        with patch("modules.catalog_matcher._gaia_archive._tap_query", gaia.tap_query):
+            _gaia_archive._query_panstarrs(23.4, 30.6, 0.75)
+        args = gaia.tap_query.call_args.args
+        assert args[0] == _tap.ESA_SYNC_URL
+        assert args[2] == 3   # _ROW_LIMIT + 1: the server reports OVERFLOW instead of cutting silently
 
-    @pytest.mark.parametrize("https", [True, False])
-    def test_every_archive_connection_gets_the_configured_timeout(self, monkeypatch, https):
-        from astroquery.gaia import Gaia
-        monkeypatch.setattr(config, "GAIA_ARCHIVE_TIMEOUT_SEC", 42.0)
-        handler = Gaia._Tap__connHandler._TapConn__connectionHandler
-        conn = handler.get_connection(ishttps=https, cookie=None, verbose=False)
-        assert conn.timeout == 42.0
-        # Read when the connection is made, so a remote setting applies.
-        monkeypatch.setattr(config, "GAIA_ARCHIVE_TIMEOUT_SEC", 7.0)
-        assert handler.get_connection_secure(verbose=False).timeout == 7.0
+    def test_an_overflowing_cone_raises_cone_overflow(self):
+        gaia = _gaia_archive_class(None)
+        gaia.tap_query.side_effect = _tap.TapOverflow("MAXREC reached")
+        with patch("modules.catalog_matcher._gaia_archive._tap_query", gaia.tap_query):
+            with pytest.raises(_gaia_archive.ConeOverflow):
+                _gaia_archive._query_2mass(23.4, 30.6, 0.75)
 
-    def test_the_path_queries_take_is_hooked(self, monkeypatch):
-        from astroquery.gaia import Gaia
-        monkeypatch.setattr(config, "GAIA_ARCHIVE_TIMEOUT_SEC", 42.0)
-        assert Gaia._Tap__connHandler._TapConn__get_connection().timeout == 42.0
-
-    def test_changed_internals_leave_the_client_alone_with_a_warning(self, caplog):
-        from modules.catalog_matcher import _gaia
-        client = object()
-        with caplog.at_level("WARNING"):
-            assert _gaia._bound_archive_sockets(client) is False
-        assert "no client-side timeout" in caplog.text
-
-    @pytest.mark.parametrize("setting, expected", [(0.0, None), (-5.0, None), (12.0, 12.0)])
-    def test_zero_or_less_means_no_timeout(self, monkeypatch, setting, expected):
-        from astroquery.gaia import Gaia
-        monkeypatch.setattr(config, "GAIA_ARCHIVE_TIMEOUT_SEC", setting)
-        handler = Gaia._Tap__connHandler._TapConn__connectionHandler
-        assert handler.get_connection_secure(verbose=False).timeout == expected
-
-    def test_the_archive_copies_use_the_hooked_client(self):
-        from astroquery.gaia import Gaia
-        from modules.catalog_matcher import _gaia, _gaia_archive
-        assert _gaia_archive.Gaia is _gaia.Gaia is Gaia
-
-    def test_the_import_time_status_request_is_bounded(self):
-        # astroquery.gaia's constructor queries the archive on import; _gaia
-        # imports it under a temporary default socket timeout and restores
-        # the previous default afterwards.
-        import socket
-        assert socket.getdefaulttimeout() is None
-        src = open(_gaia_path()).read()
-        assert src.index("socket.setdefaulttimeout(_archive_timeout())") < src.index("from astroquery.gaia import Gaia")
-
-
-def _gaia_path() -> str:
-    from modules.catalog_matcher import _gaia
-    return _gaia.__file__
+    def test_more_rows_than_the_limit_raises_cone_overflow(self, monkeypatch):
+        monkeypatch.setattr(_gaia_archive, "_ROW_LIMIT", 1)
+        gaia = _gaia_archive_class(Table({"designation": ["a", "b"], "ra": [1.0, 2.0], "dec": [1.0, 2.0], "j_m": [10.0, 11.0]}))
+        with patch("modules.catalog_matcher._gaia_archive._tap_query", gaia.tap_query):
+            with pytest.raises(_gaia_archive.ConeOverflow):
+                _gaia_archive._query_2mass(23.4, 30.6, 0.75)
 
 
 # ---------------------------------------------------------------------------
@@ -2427,7 +2388,7 @@ class TestCatalogOutcome:
     async def _match(self, gaia: MagicMock, simbad: MagicMock) -> dict:
         status: dict = {}
         with (
-            patch("modules.catalog_matcher._gaia.Gaia", gaia),
+            patch("modules.catalog_matcher._gaia._query_esa", gaia.query_esa),
             patch("modules.catalog_matcher._simbad.Simbad", simbad),
             patch("modules.catalog_matcher._2mass._query_2mass", return_value=[]),
             patch("modules.catalog_matcher._panstarrs._query_panstarrs", return_value=[]),
@@ -2438,7 +2399,7 @@ class TestCatalogOutcome:
 
     async def test_gaia_failure_is_reported(self):
         gaia = MagicMock()
-        gaia.cone_search.side_effect = RuntimeError("Error 503: Server overloaded")
+        gaia.query_esa.side_effect = RuntimeError("Error 503: Server overloaded")
 
         status = await self._match(gaia, self._simbad_cls(None))
 
@@ -2448,7 +2409,7 @@ class TestCatalogOutcome:
     async def test_every_simbad_server_failing_is_reported(self, monkeypatch):
         monkeypatch.setattr(config, "SIMBAD_SERVERS", ["simbad.cds.unistra.fr"])
         gaia = MagicMock()
-        gaia.cone_search.return_value = _mock_gaia_job(_gaia_table(_RA + 10, _DEC + 10))
+        gaia.query_esa.return_value = _esa_answer(_gaia_table(_RA + 10, _DEC + 10))
 
         status = await self._match(gaia, self._simbad_cls(error=TimeoutError("timed out")))
 
@@ -2457,19 +2418,19 @@ class TestCatalogOutcome:
 
     async def test_a_cached_answer_counts_as_answered(self):
         gaia = MagicMock()
-        gaia.cone_search.return_value = _mock_gaia_job(_gaia_table(_RA + 10, _DEC + 10))
+        gaia.query_esa.return_value = _esa_answer(_gaia_table(_RA + 10, _DEC + 10))
         await self._match(gaia, self._simbad_cls(None))
 
         failing = MagicMock()
-        failing.cone_search.side_effect = RuntimeError("down")
+        failing.query_esa.side_effect = RuntimeError("down")
         status = await self._match(failing, self._simbad_cls(None))
 
         assert status["Gaia DR3"] == _outcome.OK
-        failing.cone_search.assert_not_called()
+        failing.query_esa.assert_not_called()
 
     async def test_a_matching_error_is_not_reported_as_ok(self):
         gaia = MagicMock()
-        gaia.cone_search.return_value = _mock_gaia_job(_gaia_table(_RA, _DEC))
+        gaia.query_esa.return_value = _esa_answer(_gaia_table(_RA, _DEC))
         with (
             patch("modules.catalog_matcher._gaia._match_gaia", side_effect=RuntimeError("bug")),
             patch("modules.catalog_matcher._simbad._match_simbad", side_effect=RuntimeError("bug")),
@@ -2546,17 +2507,15 @@ class TestGaiaSourceFallback:
         return buf.getvalue()
 
     def test_esa_answers_and_ari_is_not_asked(self):
-        with patch("modules.catalog_matcher._gaia.Gaia") as esa, \
+        with patch("modules.catalog_matcher._gaia._query_esa", return_value=self._TABLE), \
                 patch("modules.catalog_matcher._gaia._query_ari") as ari:
-            esa.cone_search.return_value.get_results.return_value = self._TABLE
             stars = cm._query_gaia(201.5, 47.1, 1.0)
         ari.assert_not_called()
         assert stars[0]["source_id"] == "1551116168958929792"
 
     def test_ari_answers_with_the_same_identity_when_esa_fails(self):
-        with patch("modules.catalog_matcher._gaia.Gaia") as esa, \
+        with patch("modules.catalog_matcher._gaia._query_esa", side_effect=RuntimeError("HTML maintenance page")), \
                 patch("modules.catalog_matcher._gaia._query_ari", return_value=self._TABLE) as ari:
-            esa.cone_search.side_effect = RuntimeError("HTML maintenance page")
             stars = cm._query_gaia(201.5, 47.1, 1.0)
         ari.assert_called_once()
         assert stars[0]["source_id"] == "1551116168958929792"
@@ -2564,64 +2523,153 @@ class TestGaiaSourceFallback:
         assert stars[0]["pmra"] == 1.0 and stars[0]["bp_rp"] == 0.8
 
     def test_a_failed_esa_is_asked_last_during_its_cooldown(self):
-        with patch("modules.catalog_matcher._gaia.Gaia") as esa, \
+        with patch("modules.catalog_matcher._gaia._query_esa", side_effect=RuntimeError("down")) as esa, \
                 patch("modules.catalog_matcher._gaia._query_ari", return_value=self._TABLE):
-            esa.cone_search.side_effect = RuntimeError("down")
             cm._query_gaia(201.5, 47.1, 1.0)
             cm._query_gaia(101.5, 17.1, 1.0)
-        assert esa.cone_search.call_count == 1
+        assert esa.call_count == 1
 
     def test_an_answer_without_gaia_columns_is_a_failed_source(self):
-        with patch("modules.catalog_matcher._gaia.Gaia") as esa, \
+        with patch("modules.catalog_matcher._gaia._query_esa", return_value=Table({"html": ["<p>down</p>"]})), \
                 patch("modules.catalog_matcher._gaia._query_ari", return_value=self._TABLE):
-            esa.cone_search.return_value.get_results.return_value = Table({"html": ["<p>down</p>"]})
             stars = cm._query_gaia(201.5, 47.1, 1.0)
         assert stars[0]["source_id"] == "1551116168958929792"
 
     def test_every_source_failing_returns_empty_and_caches_nothing(self):
-        with patch("modules.catalog_matcher._gaia.Gaia") as esa, \
+        with patch("modules.catalog_matcher._gaia._query_esa", side_effect=RuntimeError("down")) as esa, \
                 patch("modules.catalog_matcher._gaia._query_ari", side_effect=RuntimeError("down")) as ari:
-            esa.cone_search.side_effect = RuntimeError("down")
             assert cm._query_gaia(201.5, 47.1, 1.0) == []
             assert cm._query_gaia(201.5, 47.1, 1.0) == []
-        assert esa.cone_search.call_count == 2 and ari.call_count == 2
+        assert esa.call_count == 2 and ari.call_count == 2
 
     def test_no_sources_disables_gaia(self, monkeypatch):
         monkeypatch.setattr(config, "GAIA_SOURCES", ())
-        with patch("modules.catalog_matcher._gaia.Gaia") as esa:
+        with patch("modules.catalog_matcher._gaia._query_esa") as esa:
             assert cm._query_gaia(201.5, 47.1, 1.0) == []
-        esa.cone_search.assert_not_called()
+        esa.assert_not_called()
 
-    def test_ari_query_reads_the_votable(self, monkeypatch):
-        sent = {}
+    def _post(self, monkeypatch, content: bytes, status: int = 200, content_type: str = "application/x-votable+xml"):
+        sent: dict = {}
 
         def post(url, data, timeout):
-            sent.update(url=url, **data)
-            return httpx.Response(200, content=self._votable(self._TABLE), request=httpx.Request("POST", url))
+            sent.update(url=url, timeout=timeout, **data)
+            return httpx.Response(status, content=content, headers={"content-type": content_type},
+                                  request=httpx.Request("POST", url))
 
-        monkeypatch.setattr(_gaia.httpx, "post", post)
-        table = _gaia._query_ari(201.5, 47.1, 1.2)
-        assert sent["url"] == _gaia._ARI_SYNC_URL
+        monkeypatch.setattr(_tap.httpx, "post", post)
+        return sent
+
+    @pytest.mark.parametrize("name,url", [("_query_ari", _gaia._ARI_SYNC_URL), ("_query_esa", _tap.ESA_SYNC_URL)])
+    def test_both_sources_send_the_same_capped_brightest_first_adql(self, monkeypatch, name, url):
+        sent = self._post(monkeypatch, self._votable(self._TABLE))
+        table = getattr(_gaia, name)(201.5, 47.1, 1.2)
+        cap = config.GAIA_MAX_STARS
+        assert sent["url"] == url
+        assert sent["REQUEST"] == "doQuery" and sent["LANG"] == "ADQL"
+        assert sent["MAXREC"] == str(cap + 1)
+        assert sent["QUERY"].startswith(f"SELECT TOP {cap} source_id, ra, dec, phot_g_mean_mag")
         assert "FROM gaiadr3.gaia_source" in sent["QUERY"] and "CIRCLE('ICRS', 201.500000, 47.100000, 1.200000)" in sent["QUERY"]
+        assert sent["QUERY"].endswith("ORDER BY phot_g_mean_mag ASC")
         assert int(table["source_id"][0]) == 1551116168958929792
 
+    def test_the_request_uses_the_archive_timeout(self, monkeypatch):
+        monkeypatch.setattr(config, "GAIA_ARCHIVE_TIMEOUT_SEC", 42.0)
+        sent = self._post(monkeypatch, self._votable(self._TABLE))
+        _gaia._query_esa(201.5, 47.1, 1.2)
+        assert sent["timeout"].read == 42.0
+
+    def test_no_timeout_setting_means_none(self, monkeypatch):
+        monkeypatch.setattr(config, "GAIA_ARCHIVE_TIMEOUT_SEC", 0.0)
+        sent = self._post(monkeypatch, self._votable(self._TABLE))
+        _gaia._query_esa(201.5, 47.1, 1.2)
+        assert sent["timeout"].read is None
+
     @pytest.mark.parametrize("status", ["ERROR", "OVERFLOW"])
-    def test_an_ari_error_or_overflow_raises(self, monkeypatch, status):
-        content = self._votable(self._TABLE, status)
-        monkeypatch.setattr(
-            _gaia.httpx, "post",
-            lambda url, data, timeout: httpx.Response(200, content=content, request=httpx.Request("POST", url)),
-        )
+    def test_an_error_or_overflow_status_raises(self, monkeypatch, status):
+        self._post(monkeypatch, self._votable(self._TABLE, status))
         with pytest.raises(_gaia.GaiaQueryFailed):
             _gaia._query_ari(201.5, 47.1, 1.2)
 
-    def test_an_ari_html_page_raises(self, monkeypatch):
-        monkeypatch.setattr(
-            _gaia.httpx, "post",
-            lambda url, data, timeout: httpx.Response(
-                200, content=b"<!doctype html><html><body>maintenance</body></html>",
-                headers={"content-type": "text/html"}, request=httpx.Request("POST", url),
-            ),
-        )
-        with pytest.raises(Exception):
-            _gaia._query_ari(201.5, 47.1, 1.2)
+    def test_overflow_is_its_own_error(self, monkeypatch):
+        self._post(monkeypatch, self._votable(self._TABLE, "OVERFLOW"))
+        with pytest.raises(_tap.TapOverflow):
+            _gaia._query_esa(201.5, 47.1, 1.2)
+
+    def test_an_html_page_with_status_200_raises(self, monkeypatch):
+        self._post(monkeypatch, b"<!doctype html><html><body>maintenance</body></html>", content_type="text/html")
+        with pytest.raises(_gaia.GaiaQueryFailed):
+            _gaia._query_esa(201.5, 47.1, 1.2)
+
+    def test_an_http_error_raises(self, monkeypatch):
+        self._post(monkeypatch, b"oops", status=500)
+        with pytest.raises(httpx.HTTPStatusError):
+            _gaia._query_esa(201.5, 47.1, 1.2)
+
+    def test_an_html_esa_answer_falls_through_to_ari(self, monkeypatch):
+        self._post(monkeypatch, b"<html>maintenance</html>", content_type="text/html")
+        with patch("modules.catalog_matcher._gaia._query_ari", return_value=self._TABLE) as ari:
+            stars = cm._query_gaia(201.5, 47.1, 1.0)
+        ari.assert_called_once()
+        assert len(stars) == 1
+
+    def test_an_esa_overflow_falls_through_to_ari(self):
+        with patch("modules.catalog_matcher._gaia._query_esa", side_effect=_tap.TapOverflow("MAXREC")), \
+                patch("modules.catalog_matcher._gaia._query_ari", return_value=self._TABLE) as ari:
+            stars = cm._query_gaia(201.5, 47.1, 1.0)
+        ari.assert_called_once()
+        assert len(stars) == 1
+
+
+class TestGaiaCap:
+    """GAIA_MAX_STARS: a capped answer is kept (uniform in the field), its depth logged, its cache key its own."""
+
+    @pytest.fixture(autouse=True)
+    def _setup(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(config, "GAIA_SOURCES", ("esa",))
+        monkeypatch.setattr(config, "GAIA_MAX_STARS", 3)
+        monkeypatch.setattr(config, "CATALOG_CACHE_DIR", str(tmp_path))
+
+    @staticmethod
+    def _table(n: int, null_last: int = 0) -> Table:
+        mags = [10.0 + i for i in range(n)]
+        table = Table({
+            "source_id": np.arange(n, dtype=np.int64), "ra": [_RA + 0.001 * i for i in range(n)],
+            "dec": [_DEC] * n, "phot_g_mean_mag": np.ma.masked_array(mags, mask=[False] * (n - null_last) + [True] * null_last),
+        })
+        return table
+
+    def test_a_capped_answer_is_kept_cached_and_its_depth_logged(self, caplog):
+        import logging
+        with patch("modules.catalog_matcher._gaia._query_esa", return_value=self._table(3)) as esa, \
+                caplog.at_level(logging.WARNING, logger="modules.catalog_matcher._gaia"):
+            first = cm._query_gaia(_RA, _DEC, 1.0)
+            second = cm._query_gaia(_RA, _DEC, 1.0)
+        assert len(first) == 3 and second == first
+        assert esa.call_count == 1
+        assert any("capped" in r.message and "G=12.00" in r.message for r in caplog.records)
+
+    def test_an_uncapped_answer_logs_no_warning(self, caplog):
+        import logging
+        with patch("modules.catalog_matcher._gaia._query_esa", return_value=self._table(2)), \
+                caplog.at_level(logging.WARNING, logger="modules.catalog_matcher._gaia"):
+            assert len(cm._query_gaia(_RA, _DEC, 1.0)) == 2
+        assert not [r for r in caplog.records if "capped" in r.message]
+
+    def test_rows_without_a_magnitude_are_dropped_without_breaking_the_cap(self, caplog):
+        import logging
+        with patch("modules.catalog_matcher._gaia._query_esa", return_value=self._table(3, null_last=1)), \
+                caplog.at_level(logging.WARNING, logger="modules.catalog_matcher._gaia"):
+            stars = cm._query_gaia(_RA, _DEC, 1.0)
+        assert len(stars) == 2
+        assert any("G=11.00" in r.message for r in caplog.records)
+
+    def test_the_cache_key_carries_the_cap(self, monkeypatch):
+        with patch("modules.catalog_matcher._gaia._query_esa", return_value=self._table(2)) as esa:
+            cm._query_gaia(_RA, _DEC, 1.0)
+            monkeypatch.setattr(config, "GAIA_MAX_STARS", 4)
+            cm._cache.clear()
+            cm._query_gaia(_RA, _DEC, 1.0)
+        assert esa.call_count == 2   # the disk file of the other cap is not read
+        files = sorted(os.listdir(config.CATALOG_CACHE_DIR))
+        assert any("gaia3_" in f for f in files) and any("gaia4_" in f for f in files)
+        assert not any(f.startswith("v2_gaia_") for f in files)

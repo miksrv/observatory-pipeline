@@ -54,6 +54,13 @@ ASTAP_FOV_HINT: float = float(_get("ASTAP_FOV_HINT", "0"))
 # while the SIP solve kept them within 1.4". Harmless on a narrow field,
 # where the coefficients come out near zero.
 ASTAP_SIP_ENABLED: bool = _get("ASTAP_SIP_ENABLED", "true").strip().lower() in ("true", "1", "yes")
+# When the first attempt finds no match, try the same narrow search once more
+# at full resolution with more stars (`-z 1 -s 1000`) before the wide retry
+# below. astap's automatic downsampling (×2 or ×3) merges the stars of a
+# crowded field: in December 2026 this solved 23 of the 53 frames astap had
+# given up on (globular cluster M3, narrowband NGC281, faint ASI585MC frames),
+# about 2-4 s each. Runs only on a frame the first attempt failed.
+ASTAP_RETRY_FULL_RESOLUTION: bool = _get("ASTAP_RETRY_FULL_RESOLUTION", "true").strip().lower() in ("true", "1", "yes")
 # When the first attempt (narrow, header-based search window) completes
 # cleanly but finds no match, retry once with a wide/effectively-blind search
 # radius before giving up. Worth having on by default: the header's own
@@ -505,7 +512,7 @@ PANSTARRS_SOURCES: tuple[str, ...] = tuple(
     for name in _get("PANSTARRS_SOURCES", "vizier.cds.unistra.fr,gaia").split(",")
     if name.strip()
 )
-# GAIA_SOURCES: "esa" (the ESA Gaia archive, through astroquery) and "ari"
+# GAIA_SOURCES: "esa" (the ESA Gaia archive) and "ari"
 # (the full gaiadr3.gaia_source at ARI Heidelberg's TAP service,
 # gaia.ari.uni-heidelberg.de) — the same catalog with the same source_id. ESA
 # was offline for the DR4 release from 2026-11-25 to 2026-12-02. Empty = no
@@ -515,6 +522,14 @@ GAIA_SOURCES: tuple[str, ...] = tuple(
     for name in _get("GAIA_SOURCES", "esa,ari").split(",")
     if name.strip()
 )
+# Most Gaia DR3 stars kept per cone, brightest first (`ORDER BY
+# phot_g_mean_mag`). A dense Milky Way cone (M27: ~700 000 stars) is cut here;
+# the answer is then complete down to the faintest G it holds, the same over the
+# whole field, and a warning says how deep. The old astroquery query cut at
+# 50 000 stars by distance and left frame corners with no Gaia. ~200 000 stars
+# take ~2.5 min and ~20 MB per tile (cached once); detections reach G ~19-20.
+# Part of the Gaia cache key: changing it re-queries every tile.
+GAIA_MAX_STARS: int = int(_get("GAIA_MAX_STARS", "200000"))
 # A stellar-catalog source that failed is asked last for this long (the MPC
 # sources have MPC_SOURCE_COOLDOWN_SEC). 0 always keeps the configured order.
 CATALOG_SOURCE_COOLDOWN_SEC: float = float(_get("CATALOG_SOURCE_COOLDOWN_SEC", "900"))
@@ -535,7 +550,7 @@ SIMBAD_CONNECT_TIMEOUT_SEC: float = float(_get("SIMBAD_CONNECT_TIMEOUT_SEC", "15
 # Socket timeout (seconds, per connect and per read) of every request to the
 # ESA Gaia archive and to ARI Heidelberg (GAIA_SOURCES): the Gaia DR3 cone and the archive copies of 2MASS and
 # Pan-STARRS (TWOMASS_SOURCES / PANSTARRS_SOURCES entry "gaia"). astroquery's
-# Gaia client sets none, and on 2026-11-04 a Pan-STARRS cone held the worker
+# Gaia client set none, and on 2026-11-04 a Pan-STARRS cone held the worker
 # on an open, silent socket for 30 h. A synchronous archive job answers only
 # when it has finished, and on 2026-11-04 a 100-row cone took ~2 min (one
 # over 3) — so this is generous: it only has to end a stall, not a slow answer.
@@ -1151,6 +1166,7 @@ _OVERRIDABLE: dict[str, type] = {
     "API_SOURCES_TIMEOUT_SEC": float,
     "HISTORY_BATCH_MAX_POSITIONS": int,
     "MATCH_CONE_ARCSEC": float,
+    "GAIA_MAX_STARS": int,
     "MOVING_CONE_ARCSEC": float,
     "MOVING_RATE_ARCSEC_PER_MIN": float,
     "MOVING_CONE_MAX_ARCSEC": float,
@@ -1217,6 +1233,7 @@ _OVERRIDABLE: dict[str, type] = {
     # ASTAP
     "ASTAP_FOV_HINT": float,
     "ASTAP_RETRY_WIDE_SEARCH": None,  # special: bool from string
+    "ASTAP_RETRY_FULL_RESOLUTION": None,  # special: bool from string
     "ASTAP_WIDE_SEARCH_RADIUS_DEG": float,
     "ASTAP_TIMEOUT_SEC": float,
     "ASTAP_WIDE_SEARCH_TIMEOUT_SEC": float,
@@ -1228,7 +1245,7 @@ _OVERRIDABLE: dict[str, type] = {
 
 _BOOL_KEYS = {
     "CHART_ENABLED", "CHART_GIF_ENABLED", "NORMALIZE_ENABLED",
-    "FORCED_PHOTOMETRY_ENABLED", "ASTAP_RETRY_WIDE_SEARCH",
+    "FORCED_PHOTOMETRY_ENABLED", "ASTAP_RETRY_WIDE_SEARCH", "ASTAP_RETRY_FULL_RESOLUTION",
     "PHOTOMETRY_COLOR_TERM_ENABLED",
 }
 

@@ -6,7 +6,7 @@ catalog-matching stages (Simbad → Gaia DR3 → 2MASS → Pan-STARRS → MPC).
 Every catalog stage is imported as its own submodule (`from . import _gaia`,
 etc.) and called via a qualified attribute (`_gaia._query_gaia(...)`) rather
 than a bare name — deliberately, so that
-``patch("modules.catalog_matcher._gaia.Gaia", ...)``-style tests (which
+``patch("modules.catalog_matcher._gaia._query_esa", ...)``-style tests (which
 patch each catalog's own client class/query function on ITS OWN submodule)
 correctly affect the call this function makes too. A bare
 ``from ._gaia import _query_gaia`` would create a separate name binding in

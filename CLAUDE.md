@@ -411,6 +411,9 @@ Package: `_astap.py` (runs astap), `_wcs.py` (read/validate WCS), `_frame_geomet
   WCS/SIP card removed and the first ingest's hints: RA/DEC and FOCALLEN/XPIXSZ (derived from that
   WCS only when missing). Seeded with its own earlier solve's exact scale — as a header WCS or as
   `-fov` — astap sometimes converged on a distortion fit 1000× too large (every re-ANALYZE).
+- **Retries** on "no solution": the same narrow search at full resolution with more stars
+  (`-z 1 -s 1000`, `ASTAP_RETRY_FULL_RESOLUTION` — astap's auto downsampling merges crowded fields
+  like M3), then the wide blind search (`ASTAP_RETRY_WIDE_SEARCH`). A timeout/crash is never retried.
 - `_is_plausible_wcs()` checks the solve (sky-valid reference, scale within
   `ASTROMETRY_PIXEL_SCALE_MIN/MAX_ARCSEC`, non-degenerate CD, finite round trip); failure →
   `solve()` returns `{}`. A confidently wrong WCS is worse than none (risk concentrates in the
@@ -516,7 +519,7 @@ they're handled by the edge/saturation/streak/FWHM filters.
 
 ### `modules/catalog_matcher/`
 Package: one file per catalog (`_simbad.py`, `_gaia.py`, `_2mass.py`, `_panstarrs.py`, `_mpc.py`,
-`_sbident.py`, `_gaia_archive.py`), plus `_sources.py`, `_cache.py`, `_wcs_offset.py`, `_match.py`. `_match.py` calls catalogs through
+`_sbident.py`, `_gaia_archive.py`), plus `_tap.py` (shared TAP query), `_sources.py`, `_cache.py`, `_wcs_offset.py`, `_match.py`. `_match.py` calls catalogs through
 qualified submodule references (`_gaia._query_gaia(...)`) so tests can patch them.
 
 - **Order (sequential exclusive):** Simbad → Gaia DR3 → 2MASS → Pan-STARRS DR1 → MPC/SkyBot, cone
@@ -536,11 +539,15 @@ qualified submodule references (`_gaia._query_gaia(...)`) so tests can patch the
   astroquery's own timeout is server-side and async-only),
   `TWOMASS_SOURCES` / `PANSTARRS_SOURCES` (VizieR host names, or `gaia` = the ESA Gaia archive's
   copy, `_gaia_archive.py`: `gaiadr1.tmass_original_valid`, `gaiadr2.panstarrs1_original_valid`).
-  `GAIA_SOURCES` (`esa` = the ESA archive via astroquery, `ari` = ARI Heidelberg's TAP copy of
+  `GAIA_SOURCES` (`esa` = the ESA archive, `ari` = ARI Heidelberg's TAP copy of
   `gaiadr3.gaia_source`, same `source_id`; ESA was offline for DR4 2026-11-25 to 12-02).
-  Every Gaia archive connection (DR3 at ESA or ARI, and both copies) gets `GAIA_ARCHIVE_TIMEOUT_SEC`
-  (`_gaia._bound_archive_sockets()`, a hook on astroquery internals — its TAP client sets no
-  socket timeout, and a silent archive once held the worker for 30 h).
+  All Gaia-archive queries (DR3 at ESA or ARI, the ESA copies of 2MASS/PS1) go through
+  `_tap.query()`: httpx TAP sync with an explicit `MAXREC`, `GAIA_ARCHIVE_TIMEOUT_SEC` (a silent
+  archive once held the worker for 30 h), and a failure on HTML, `ERROR` or `OVERFLOW`. Not
+  astroquery's `Gaia`: its `ROW_LIMIT` cut a dense cone to the 50 000 stars nearest the tile
+  centre (frame corners without Gaia) and the ESA server caps a sync answer at 50 000 silently.
+  The DR3 cone is `ORDER BY phot_g_mean_mag` with `TOP GAIA_MAX_STARS`: a capped answer is
+  uniformly complete to its faintest G (logged); the cap is in the cache key (`gaia{cap}:…`).
   Every source of a catalog gives the same identifiers (2MASS designation, PS1 `objID`), so
   history does not split by source. No VizieR mirror carries Pan-STARRS, and the archive copy of
   it answers sparse fields only (a dense field times out) — a best effort. CDS Strasbourg was
@@ -746,7 +753,7 @@ Position-only classifications (`ASTEROID`/`COMET`/`MOVING_UNKNOWN`/`SPACE_DEBRIS
 | Catalog | Access | Notes |
 |---|---|---|
 | Simbad | `Simbad.query_region()` | named objects with types; CDS ~5–6 req/s; Harvard mirror per `SIMBAD_SERVERS` |
-| Gaia DR3 | `Gaia.cone_search()`; ARI Heidelberg TAP per `GAIA_SOURCES` | ~1.8B stars, complete to ~20–21 mag; proper motions |
+| Gaia DR3 | ADQL cone over TAP (`_tap.py`): ESA or ARI Heidelberg per `GAIA_SOURCES` | ~1.8B stars, complete to ~20–21 mag; proper motions |
 | 2MASS | `Vizier` `II/246` | red/cool stars; a VizieR mirror or the Gaia archive copy per `TWOMASS_SOURCES` |
 | Pan-STARRS DR1 | `Vizier` `II/349/ps1` | to ~23.3 mag; only for `dec_center > -30°`; the Gaia archive copy per `PANSTARRS_SOURCES` |
 | MPC/SkyBot | `Skybot.cone_search()` at `obs_time_mid` | radius = half-diagonal + `MOVING_CONE_ARCSEC` |
@@ -778,7 +785,7 @@ logged — a catalog failure never stops a frame.
 
 ## Coding conventions
 
-- Python 3.11+, type hints on all signatures, `async/await` for API calls (`httpx.AsyncClient`).
+- Python 3.13 (the image; code stays 3.11-compatible), type hints on all signatures, `async/await` for API calls (`httpx.AsyncClient`).
 - All configuration via `config.py`; no magic strings in modules.
 - Each module exposes one primary async function (`await qc.analyze(fits_path)`).
 - `logging` with `extra={"fits_filename": ...}` (not `filename` — reserved on `LogRecord`). The

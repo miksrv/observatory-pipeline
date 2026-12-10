@@ -1056,6 +1056,7 @@ class TestAstapTimeoutBudgets:
         """A timeout on the wide retry itself must not trigger yet another
         attempt — "error" (from either attempt) is always terminal."""
         monkeypatch.setattr(config, "ASTAP_RETRY_WIDE_SEARCH", True)
+        monkeypatch.setattr(config, "ASTAP_RETRY_FULL_RESOLUTION", False)
         monkeypatch.setattr(config, "ASTAP_WIDE_SEARCH_RADIUS_DEG", 30.0)
 
         def _side_effect(cmd, **kwargs):
@@ -1075,6 +1076,7 @@ class TestAstapTimeoutBudgets:
         solution, is retried wide, and each subprocess.run call carries its
         own attempt's configured timeout, not the other one's."""
         monkeypatch.setattr(config, "ASTAP_RETRY_WIDE_SEARCH", True)
+        monkeypatch.setattr(config, "ASTAP_RETRY_FULL_RESOLUTION", False)
         monkeypatch.setattr(config, "ASTAP_WIDE_SEARCH_RADIUS_DEG", 30.0)
         monkeypatch.setattr(config, "ASTAP_TIMEOUT_SEC", 42.0)
         monkeypatch.setattr(config, "ASTAP_WIDE_SEARCH_TIMEOUT_SEC", 999.0)
@@ -1130,6 +1132,89 @@ class TestAstapTimeoutBudgets:
 
         assert outcome == "error"
 
+
+
+class TestAstapFullResolutionRetry:
+    """
+    A crowded field (globular cluster M3) that astap's automatic downsampling
+    cannot solve usually solves at full resolution with more stars — tried
+    before the expensive wide search (config.ASTAP_RETRY_FULL_RESOLUTION).
+    """
+
+    @staticmethod
+    def _solves_only_at_full_resolution(cmd, **kwargs):
+        if "-z" in cmd:
+            return MagicMock(returncode=0, stdout="Solution found", stderr="")
+        return MagicMock(returncode=1, stdout="No solution found", stderr="")
+
+    async def test_solved_by_the_full_resolution_retry_before_the_wide_search(self, monkeypatch):
+        monkeypatch.setattr(config, "ASTAP_RETRY_FULL_RESOLUTION", True)
+        monkeypatch.setattr(config, "ASTAP_RETRY_WIDE_SEARCH", True)
+        monkeypatch.setattr(config, "ASTAP_TIMEOUT_SEC", 42.0)
+
+        run_mock = MagicMock(side_effect=self._solves_only_at_full_resolution)
+        with patch("modules.astrometry.subprocess.run", run_mock):
+            assert await _run_astap(_FITS_PATH, None) is True
+
+        assert run_mock.call_count == 2  # narrow, then full resolution; no wide search
+        retry = run_mock.call_args_list[1].args[0]
+        assert retry[-4:] == ["-z", "1", "-s", "1000"]
+        assert retry[retry.index("-r") + 1] == "0"  # still the narrow search window
+        assert run_mock.call_args_list[1].kwargs["timeout"] == 42.0
+
+    async def test_wide_search_follows_when_full_resolution_fails_too(self, monkeypatch):
+        monkeypatch.setattr(config, "ASTAP_RETRY_FULL_RESOLUTION", True)
+        monkeypatch.setattr(config, "ASTAP_RETRY_WIDE_SEARCH", True)
+        monkeypatch.setattr(config, "ASTAP_WIDE_SEARCH_RADIUS_DEG", 30.0)
+
+        run_mock = MagicMock(return_value=MagicMock(returncode=1, stdout="No solution found", stderr=""))
+        with patch("modules.astrometry.subprocess.run", run_mock):
+            assert await _run_astap(_FITS_PATH, None) is False
+
+        cmds = [c.args[0] for c in run_mock.call_args_list]
+        assert len(cmds) == 3
+        assert "-z" not in cmds[0] and "-z" in cmds[1]
+        assert "30.0" in cmds[2] and "-z" not in cmds[2]
+
+    async def test_a_full_resolution_timeout_still_gets_the_wide_search(self, monkeypatch):
+        monkeypatch.setattr(config, "ASTAP_RETRY_FULL_RESOLUTION", True)
+        monkeypatch.setattr(config, "ASTAP_RETRY_WIDE_SEARCH", True)
+        monkeypatch.setattr(config, "ASTAP_WIDE_SEARCH_RADIUS_DEG", 30.0)
+
+        def _slow_at_full_resolution(cmd, **kwargs):
+            if "-z" in cmd:
+                raise subprocess.TimeoutExpired(cmd="astap", timeout=kwargs["timeout"])
+            if "30.0" in cmd:
+                return MagicMock(returncode=0, stdout="Solution found", stderr="")
+            return MagicMock(returncode=1, stdout="No solution found", stderr="")
+
+        run_mock = MagicMock(side_effect=_slow_at_full_resolution)
+        with patch("modules.astrometry.subprocess.run", run_mock):
+            assert await _run_astap(_FITS_PATH, None) is True
+
+        assert run_mock.call_count == 3
+
+    async def test_disabled_goes_straight_to_the_wide_search(self, monkeypatch):
+        monkeypatch.setattr(config, "ASTAP_RETRY_FULL_RESOLUTION", False)
+        monkeypatch.setattr(config, "ASTAP_RETRY_WIDE_SEARCH", False)
+
+        run_mock = MagicMock(side_effect=self._solves_only_at_full_resolution)
+        with patch("modules.astrometry.subprocess.run", run_mock):
+            assert await _run_astap(_FITS_PATH, None) is False
+
+        assert run_mock.call_count == 1
+
+    async def test_an_error_is_not_retried_at_full_resolution(self, monkeypatch):
+        monkeypatch.setattr(config, "ASTAP_RETRY_FULL_RESOLUTION", True)
+
+        def _timeout(cmd, **kwargs):
+            raise subprocess.TimeoutExpired(cmd="astap", timeout=kwargs["timeout"])
+
+        run_mock = MagicMock(side_effect=_timeout)
+        with patch("modules.astrometry.subprocess.run", run_mock):
+            assert await _run_astap(_FITS_PATH, None) is False
+
+        assert run_mock.call_count == 1
 
 # ---------------------------------------------------------------------------
 # Test 4 — Zero-source frame

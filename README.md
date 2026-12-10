@@ -90,7 +90,7 @@ This repository is one of two components:
 
 | Component | Language | Role |
 |---|---|---|
-| **observatory-pipeline** (this repo) | Python 3.11 | Runs on the observatory server. Heavy astronomical computation, file management, API client. |
+| **observatory-pipeline** (this repo) | Python 3.13 | Runs on the observatory server. Heavy astronomical computation, file management, API client. |
 | **observatory-api** | PHP / CodeIgniter 4 | Runs on cloud hosting. REST API, MariaDB persistence, website backend. |
 
 The pipeline communicates with the API exclusively over HTTPS using an API key. It has **no direct database access** — all persistence goes through API calls.
@@ -525,6 +525,7 @@ All settings are loaded from environment variables via `config.py`. Here is the 
 | `ASTAP_CATALOGS` | `/astap/catalogs` | No | Path to ASTAP star catalog directory |
 | `ASTAP_FOV_HINT` | `0` | No | Field-of-view hint in degrees for faster plate solving. Set to 0 for auto-detection from FITS headers. Providing your telescope's approximate FOV (e.g., `1.5`) significantly speeds up plate solving. |
 | `ASTAP_TIMEOUT_SEC` | `60` | No | Wall-clock limit for one ordinary (narrow-search) astap invocation. The subprocess is killed and the solve reported as failed past this. |
+| `ASTAP_RETRY_FULL_RESOLUTION` | `true` | No | When astap finds no solution, try the same narrow search once more without downsampling and with more stars (`-z 1 -s 1000`) before the wide search. Solves crowded fields (globular clusters) that astap's own downsampling merges; 2-4 s on a frame that failed. |
 | `ASTAP_RETRY_WIDE_SEARCH` | `true` | No | Retry a failed narrow solve with a blind wide search instead of giving up. Costs a much longer solve on frames that were never going to solve, so turn it off if throughput matters more than recovering badly-pointed frames. |
 | `ASTAP_WIDE_SEARCH_RADIUS_DEG` | `30` | No | Search radius in degrees for that wide retry. |
 | `ASTAP_WIDE_SEARCH_TIMEOUT_SEC` | `240` | No | Wall-clock limit for the wide retry, separate from `ASTAP_TIMEOUT_SEC` because a blind search legitimately takes far longer. |
@@ -627,7 +628,8 @@ All settings are loaded from environment variables via `config.py`. Here is the 
 | `CATALOG_SOURCE_COOLDOWN_SEC` | `900` | No | A Simbad/Gaia DR3/2MASS/Pan-STARRS source that failed is asked last for this many seconds. `0` keeps the configured order fixed. |
 | `SIMBAD_TIMEOUT_SEC` | `120` | No | Client-side timeout of one Simbad request (connect and read). astroquery's own limit is server-side and applies to asynchronous jobs only; without this a stalled host would hold the frame forever and the next server would never be asked. VizieR queries have astroquery's 60 s. |
 | `SIMBAD_CONNECT_TIMEOUT_SEC` | `15` | No | The connect phase (TCP + TLS handshake) of that timeout, capped at `SIMBAD_TIMEOUT_SEC`. One query makes several requests, so a host stuck in the handshake used to cost each frame several full `SIMBAD_TIMEOUT_SEC` waits before the next server was asked. `0` = no separate connect limit. |
-| `GAIA_ARCHIVE_TIMEOUT_SEC` | `300` | No | Socket timeout (per connect and per read) of every request to the ESA Gaia archive and ARI Heidelberg — the Gaia DR3 cone and the ESA copies of 2MASS and Pan-STARRS. astroquery's Gaia client sets none, so a silent archive could hold a frame (and the worker's task) forever. A synchronous archive job answers only when finished — a 100-row cone took ~2 min on 2026-11-04 — so keep it generous: it is there to end a stall, not a slow answer. Also bounds the status request astroquery makes on import. `0` = no timeout. |
+| `GAIA_MAX_STARS` | `200000` | No | Most Gaia DR3 stars kept per cone, brightest first (`ORDER BY phot_g_mean_mag`). A denser cone (M27 holds ~700 000 stars) is complete only down to the faintest G kept, uniformly over the field, and a warning logs that depth; detections reach G ~19-20. ~200 000 stars take ~2.5 min and ~20 MB per tile, cached once. Part of the Gaia cache key: changing it re-queries every tile. |
+| `GAIA_ARCHIVE_TIMEOUT_SEC` | `300` | No | Socket timeout (per connect and per read) of every request to the ESA Gaia archive and ARI Heidelberg — the Gaia DR3 cone and the ESA copies of 2MASS and Pan-STARRS. A silent archive would otherwise hold a frame (and the worker's task) forever. A synchronous archive job answers only when finished — a 100-row cone took ~2 min on 2026-11-04, a 200 000-star Gaia cone ~2.5 min — so keep it generous: it is there to end a stall, not a slow answer. `0` = no timeout. |
 | **Job Queue Worker** |
 | `TASK_POLL_INTERVAL_SEC` | `10.0` | No | How often `worker.py` polls `GET /tasks?status=PENDING` when idle. |
 | `TASK_POLL_BACKOFF_MAX_SEC` | `60.0` | No | Idle polling backs off exponentially up to this ceiling, resetting the moment a task is found. |
@@ -703,7 +705,7 @@ queue, and exits; the watcher submits the files it has buffered. A worker killed
 `PATCH /tasks/{id} {"status": "PENDING"}`; the item it was processing is then redone.
 
 On the **first build**, Docker will:
-1. Pull the `python:3.11-slim` base image
+1. Pull the `python:3.13-slim` base image
 2. Install system packages (`libcfitsio-dev`, `file`, `libgtk-3-0`, `libharfbuzz-gobject0`, `libpango-1.0-0`, `libpangocairo-1.0-0`, `xvfb`)
 3. Install the `astap` binary from the local archive under `install/` (it is **not** downloaded at build time — see [Development on Apple Silicon](#development-on-apple-silicon-m1m2m3-macs) below for how that archive gets there)
 4. Install all Python dependencies from `requirements.txt`
@@ -762,7 +764,7 @@ When the Docker image is built, the following are installed **without any manual
 
 | Component | How | Notes |
 |-----------|-----|-------|
-| Python 3.11 | Base image `python:3.11-slim` | |
+| Python 3.13 | Base image `python:3.13-slim` | |
 | All Python packages | `pip install -r requirements.txt` | astropy, astroquery, photutils, sep, astroscrappy, astroalign, httpx, tenacity, watchdog, numpy, python-dotenv (plus `pytest`/`pytest-asyncio` for tests) |
 | `libcfitsio` | `apt-get install libcfitsio-dev` | C library required by `astropy.io.fits` and `sep` |
 | `xvfb` + GTK/Pango libs | `apt-get install xvfb libgtk-3-0 ...` | Virtual display required to run `astap` headless |
