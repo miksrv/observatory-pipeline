@@ -198,12 +198,14 @@ async def _run_astap(fits_path: str, output_base: str | None) -> bool:
                 "resolution with more stars (%s)",
                 fits_path, " ".join(_FULL_RESOLUTION_ARGS),
             )
-            outcome = await _run_astap_attempt(
+            retry = await _run_astap_attempt(
                 input_path, output_base, wide_radius_deg=None,
                 fov_hint_deg=fov_hint_deg, extra_args=_FULL_RESOLUTION_ARGS,
             )
-            if outcome == "solved":
+            if retry == "solved":
                 return True
+            # `outcome` stays "no_solution": a full-resolution pass that timed
+            # out on a big sensor must not cost a mis-pointed frame its wide search.
 
         if outcome == "no_solution" and config.ASTAP_RETRY_WIDE_SEARCH:
             logger.info(
