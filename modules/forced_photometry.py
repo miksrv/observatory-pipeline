@@ -184,6 +184,13 @@ def _blend_radius_arcsec(psf_fwhm_arcsec: float | None) -> float:
     return factor * float(psf_fwhm_arcsec)
 
 
+def _unit_vectors(ra_deg: np.ndarray, dec_deg: np.ndarray) -> np.ndarray:
+    """Points on the unit sphere, so a k-d tree's chord distance follows angular separation."""
+    ra = np.radians(ra_deg)
+    dec = np.radians(dec_deg)
+    return np.column_stack((np.cos(dec) * np.cos(ra), np.cos(dec) * np.sin(ra), np.sin(dec)))
+
+
 def _blend_lookup(
     positions: list[tuple[float, float]],
     radius_arcsec: float,
@@ -213,19 +220,34 @@ def _blend_lookup(
     try:
         import astropy.units as u
         from astropy.coordinates import SkyCoord
+        from scipy.spatial import cKDTree
 
-        catalog = SkyCoord(
-            ra=[p[0] for p in positions] * u.deg,
-            dec=[p[1] for p in positions] * u.deg,
-        )
+        ra_deg = np.array([p[0] for p in positions], dtype=float)
+        dec_deg = np.array([p[1] for p in positions], dtype=float)
+        # A corrupt entry (NaN position) is no neighbour; it must not cost the
+        # whole frame its blend check.
+        keep = np.isfinite(ra_deg) & np.isfinite(dec_deg)
+        ra_deg, dec_deg = ra_deg[keep], dec_deg[keep]
+        if len(ra_deg) < 2:
+            return lambda ra, dec: False
+        tree = cKDTree(_unit_vectors(ra_deg, dec_deg))
     except Exception as exc:
         logger.debug("forced_photometry: blend lookup unavailable (%s)", exc)
         return lambda ra, dec: False
 
+    # The tree finds the few entries near the target by chord length over a
+    # slightly wider angle; the exact separation then decides, as the scan
+    # over every entry did (that scan cost targets × entries: 30 min on a
+    # Milky Way frame once Gaia returned 200 000 stars).
+    search_chord = 2.0 * np.sin(np.radians(radius_arcsec * 1.01 / 3600.0) / 2.0) + 1e-12
+
     def _is_blended(ra: float, dec: float) -> bool:
         try:
+            near = tree.query_ball_point(_unit_vectors(np.array([ra]), np.array([dec]))[0], r=search_chord)
+            if len(near) < 2:
+                return False
             target = SkyCoord(ra=ra * u.deg, dec=dec * u.deg)
-            separations = target.separation(catalog).arcsec
+            separations = target.separation(SkyCoord(ra=ra_deg[near] * u.deg, dec=dec_deg[near] * u.deg)).arcsec
             # The position itself is in the catalog, so its own zero
             # separation has to be discounted — anything else inside the
             # radius is a neighbour.

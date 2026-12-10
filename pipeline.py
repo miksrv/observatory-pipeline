@@ -2013,14 +2013,42 @@ def _dedupe_uncatalogued_subtraction_pair(sources: list, extra: dict) -> list:
     used for the catalogued case above (non-subtraction wins; ties broken
     by flux).
     """
+    import numpy as np
     from astropy.coordinates import SkyCoord
     import astropy.units as u
+    from scipy.spatial import cKDTree
 
     candidate_positions = [i for i, s in enumerate(sources) if s.get("catalog_name") is None]
     if len(candidate_positions) < 2:
         return sources
 
     threshold = config.MATCH_CONE_ARCSEC * u.arcsec
+
+    # Neighbours within the cone from a k-d tree over unit vectors, then the
+    # same greedy pass as before over them in index order. Comparing every
+    # pair through two SkyCoord objects took 16 min on an Ha nebula frame
+    # with ~2700 uncatalogued detections (3.6M pairs). The tree radius is the
+    # chord of a slightly wider angle; the exact SkyCoord separation still
+    # decides, so the result is unchanged.
+    # A source without a finite position pairs with nothing (it stays).
+    def _coord(value) -> float:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return float("nan")
+
+    ra = np.radians([_coord(sources[i].get("ra")) for i in candidate_positions])
+    dec = np.radians([_coord(sources[i].get("dec")) for i in candidate_positions])
+    finite = np.flatnonzero(np.isfinite(ra) & np.isfinite(dec))
+    neighbours: list[list[int]] = [[] for _ in candidate_positions]
+    if len(finite) >= 2:
+        xyz = np.column_stack((
+            np.cos(dec[finite]) * np.cos(ra[finite]), np.cos(dec[finite]) * np.sin(ra[finite]), np.sin(dec[finite]),
+        ))
+        search_rad = 2.0 * np.sin(min(threshold.to_value(u.rad) * 1.01 + 1e-12, np.pi) / 2.0)
+        for row, near in zip(finite, cKDTree(xyz).query_ball_point(xyz, r=search_rad)):
+            neighbours[row] = [int(finite[j]) for j in near]
+
     dropped: set[int] = set()
     n_merged = 0
 
@@ -2030,7 +2058,8 @@ def _dedupe_uncatalogued_subtraction_pair(sources: list, extra: dict) -> list:
         src_a = sources[idx_a]
         is_sub_a = bool(src_a.get("_from_subtraction"))
 
-        for idx_b in candidate_positions[a_pos + 1:]:
+        for b_pos in sorted(b for b in neighbours[a_pos] if b > a_pos):
+            idx_b = candidate_positions[b_pos]
             if idx_b in dropped:
                 continue
             src_b = sources[idx_b]
