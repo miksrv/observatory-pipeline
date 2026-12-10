@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.8.0
+
+### Minor Changes
+
+- Catalog matching: Gaia DR3 is no longer cut to the 50 000 stars nearest the tile centre. In dense Milky Way fields the frame corners had no Gaia at all: 95 of 206 cached tiles on lookatstars were cut, reaching a median 56 % of the needed radius, and about 3500 frames were analysed with them. Both Gaia sources (ESA, ARI Heidelberg) are now asked over TAP for the brightest stars first, up to the new `GAIA_MAX_STARS` (200000; a dense tile takes about 2.5 min once, then comes from the cache); an answer at the cap is complete to the G magnitude it logs, evenly over the field. The ESA copies of 2MASS and Pan-STARRS use the same query and fail over to the next source when a cone is too dense, instead of returning an arbitrary 50 000 rows. The astroquery Gaia client is no longer used. The Gaia cache key changed: delete the old `v2_gaia_*.json` files in `CATALOG_CACHE_DIR` and re-ANALYZE the affected frames
+- Astrometry: when astap finds no solution, it is tried once more at full resolution with more stars (`-z 1 -s 1000`) before the wide search. astap's own downsampling merges the stars of a crowded field; this solved 23 of the 53 frames left unsolved on lookatstars (M3, NGC281 OIII, a few ASI585MC frames), 2-4 s each. New setting `ASTAP_RETRY_FULL_RESOLUTION` (on by default)
+- Dependencies: minimum versions raised to the ones tested (astropy 8.0.3, astroquery 0.4.12, photutils 3.0, numpy 2.4, Pillow 13, httpx 0.29, watchdog 7.1, …). Rebuild the image on deploy: `docker compose build && docker compose up -d`
+- Docker: the image moves from Python 3.11 to 3.13 (`python:3.13-slim`); same rebuild
+
+### Patch Changes
+
+- ANALYZE: an item whose file no longer exists fails at once, before anything is registered. It used to POST a frame without `obs_time`, which the API refused with a 400
+- Tests: the catalog matcher tests use their own disk cache directory (in the Docker image one test read the previous one's cached answer)
+
 ## 1.7.4
 
 ### Patch Changes

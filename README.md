@@ -90,7 +90,7 @@ This repository is one of two components:
 
 | Component | Language | Role |
 |---|---|---|
-| **observatory-pipeline** (this repo) | Python 3.11 | Runs on the observatory server. Heavy astronomical computation, file management, API client. |
+| **observatory-pipeline** (this repo) | Python 3.13 | Runs on the observatory server. Heavy astronomical computation, file management, API client. |
 | **observatory-api** | PHP / CodeIgniter 4 | Runs on cloud hosting. REST API, MariaDB persistence, website backend. |
 
 The pipeline communicates with the API exclusively over HTTPS using an API key. It has **no direct database access** — all persistence goes through API calls.
@@ -705,7 +705,7 @@ queue, and exits; the watcher submits the files it has buffered. A worker killed
 `PATCH /tasks/{id} {"status": "PENDING"}`; the item it was processing is then redone.
 
 On the **first build**, Docker will:
-1. Pull the `python:3.11-slim` base image
+1. Pull the `python:3.13-slim` base image
 2. Install system packages (`libcfitsio-dev`, `file`, `libgtk-3-0`, `libharfbuzz-gobject0`, `libpango-1.0-0`, `libpangocairo-1.0-0`, `xvfb`)
 3. Install the `astap` binary from the local archive under `install/` (it is **not** downloaded at build time — see [Development on Apple Silicon](#development-on-apple-silicon-m1m2m3-macs) below for how that archive gets there)
 4. Install all Python dependencies from `requirements.txt`
@@ -764,7 +764,7 @@ When the Docker image is built, the following are installed **without any manual
 
 | Component | How | Notes |
 |-----------|-----|-------|
-| Python 3.11 | Base image `python:3.11-slim` | |
+| Python 3.13 | Base image `python:3.13-slim` | |
 | All Python packages | `pip install -r requirements.txt` | astropy, astroquery, photutils, sep, astroscrappy, astroalign, httpx, tenacity, watchdog, numpy, python-dotenv (plus `pytest`/`pytest-asyncio` for tests) |
 | `libcfitsio` | `apt-get install libcfitsio-dev` | C library required by `astropy.io.fits` and `sep` |
 | `xvfb` + GTK/Pango libs | `apt-get install xvfb libgtk-3-0 ...` | Virtual display required to run `astap` headless |

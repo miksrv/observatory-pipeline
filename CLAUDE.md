@@ -785,7 +785,7 @@ logged — a catalog failure never stops a frame.
 
 ## Coding conventions
 
-- Python 3.11+, type hints on all signatures, `async/await` for API calls (`httpx.AsyncClient`).
+- Python 3.13 (the image; code stays 3.11-compatible), type hints on all signatures, `async/await` for API calls (`httpx.AsyncClient`).
 - All configuration via `config.py`; no magic strings in modules.
 - Each module exposes one primary async function (`await qc.analyze(fits_path)`).
 - `logging` with `extra={"fits_filename": ...}` (not `filename` — reserved on `LogRecord`). The
