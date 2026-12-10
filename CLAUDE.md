@@ -411,6 +411,9 @@ Package: `_astap.py` (runs astap), `_wcs.py` (read/validate WCS), `_frame_geomet
   WCS/SIP card removed and the first ingest's hints: RA/DEC and FOCALLEN/XPIXSZ (derived from that
   WCS only when missing). Seeded with its own earlier solve's exact scale — as a header WCS or as
   `-fov` — astap sometimes converged on a distortion fit 1000× too large (every re-ANALYZE).
+- **Retries** on "no solution": the same narrow search at full resolution with more stars
+  (`-z 1 -s 1000`, `ASTAP_RETRY_FULL_RESOLUTION` — astap's auto downsampling merges crowded fields
+  like M3), then the wide blind search (`ASTAP_RETRY_WIDE_SEARCH`). A timeout/crash is never retried.
 - `_is_plausible_wcs()` checks the solve (sky-valid reference, scale within
   `ASTROMETRY_PIXEL_SCALE_MIN/MAX_ARCSEC`, non-degenerate CD, finite round trip); failure →
   `solve()` returns `{}`. A confidently wrong WCS is worse than none (risk concentrates in the

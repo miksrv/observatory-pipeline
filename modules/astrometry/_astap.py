@@ -34,6 +34,10 @@ _WCS_CARD_RE = re.compile(
     r"|^(?:WCSAXES|LONPOLE|LATPOLE|WCSNAME)[A-Z]?$"
 )
 
+# Extra arguments of the full-resolution retry (config.ASTAP_RETRY_FULL_RESOLUTION):
+# no downsampling, and up to 1000 stars instead of astap's default 500.
+_FULL_RESOLUTION_ARGS: tuple[str, ...] = ("-z", "1", "-s", "1000")
+
 # Header cards astap reads its position hint from when no WCS is present.
 _RA_HINT_KEYS = ("RA", "OBJCTRA")
 _DEC_HINT_KEYS = ("DEC", "OBJCTDEC")
@@ -151,7 +155,9 @@ async def _run_astap(fits_path: str, output_base: str | None) -> bool:
     ``-fov``/``-r 10`` when ``config.ASTAP_FOV_HINT`` is set) — cheap, and
     correct whenever the header's own RA/Dec estimate is roughly accurate.
     If that attempt runs cleanly but finds no match at all ("No solution
-    found"), retries once with a wide, effectively-blind search radius
+    found"), first repeats it at full resolution with more stars
+    (``_FULL_RESOLUTION_ARGS``, gated by ``config.ASTAP_RETRY_FULL_RESOLUTION``),
+    then retries once with a wide, effectively-blind search radius
     (``config.ASTAP_WIDE_SEARCH_RADIUS_DEG``) before giving up — gated by
     ``config.ASTAP_RETRY_WIDE_SEARCH``. Real incident, 2026-08-12: 24
     IC3322A frames' header RA/Dec (mount pointing) was off by ~10° in Dec
@@ -169,8 +175,8 @@ async def _run_astap(fits_path: str, output_base: str | None) -> bool:
     -------
     bool
         True once astap's own output confirms "Solution found" (or
-        lower-case "solution found"), on either attempt. False if both
-        attempts fail — every case already logged at the point of failure,
+        lower-case "solution found"), on any attempt. False if every
+        attempt fails — every case already logged at the point of failure,
         so the caller only needs the boolean.
     """
     with tempfile.TemporaryDirectory(prefix="astap-input-") as tmp_dir:
@@ -185,6 +191,19 @@ async def _run_astap(fits_path: str, output_base: str | None) -> bool:
         )
         if outcome == "solved":
             return True
+
+        if outcome == "no_solution" and config.ASTAP_RETRY_FULL_RESOLUTION:
+            logger.info(
+                "astap found no solution for %s — retrying the narrow search at full "
+                "resolution with more stars (%s)",
+                fits_path, " ".join(_FULL_RESOLUTION_ARGS),
+            )
+            outcome = await _run_astap_attempt(
+                input_path, output_base, wide_radius_deg=None,
+                fov_hint_deg=fov_hint_deg, extra_args=_FULL_RESOLUTION_ARGS,
+            )
+            if outcome == "solved":
+                return True
 
         if outcome == "no_solution" and config.ASTAP_RETRY_WIDE_SEARCH:
             logger.info(
@@ -205,7 +224,7 @@ async def _run_astap(fits_path: str, output_base: str | None) -> bool:
 
 async def _run_astap_attempt(
     fits_path: str, output_base: str | None, wide_radius_deg: float | None,
-    fov_hint_deg: float | None = None,
+    fov_hint_deg: float | None = None, extra_args: tuple[str, ...] = (),
 ) -> str:
     """
     Run a single astap subprocess attempt.
@@ -218,7 +237,8 @@ async def _run_astap_attempt(
 
     ``fov_hint_deg`` (from ``_wcs_free_copy()``) is passed as ``-fov`` when
     the header has no FOCALLEN/XPIXSZ for astap to compute the scale from;
-    ``config.ASTAP_FOV_HINT`` wins over it.
+    ``config.ASTAP_FOV_HINT`` wins over it. ``extra_args`` go last (the
+    full-resolution retry's ``_FULL_RESOLUTION_ARGS``).
 
     Uses ``config.ASTAP_WIDE_SEARCH_TIMEOUT_SEC`` for the wide attempt and
     ``config.ASTAP_TIMEOUT_SEC`` for the narrow one — a SEPARATE, larger
@@ -290,6 +310,8 @@ async def _run_astap_attempt(
 
     if fov_hint_deg is not None and config.ASTAP_FOV_HINT <= 0:
         cmd.extend(["-fov", f"{fov_hint_deg:.4f}"])
+
+    cmd.extend(extra_args)
 
     # Separate, larger budget for the wide/blind retry — see this function's
     # own docstring and ASTAP_WIDE_SEARCH_TIMEOUT_SEC's config.py docstring

@@ -54,6 +54,13 @@ ASTAP_FOV_HINT: float = float(_get("ASTAP_FOV_HINT", "0"))
 # while the SIP solve kept them within 1.4". Harmless on a narrow field,
 # where the coefficients come out near zero.
 ASTAP_SIP_ENABLED: bool = _get("ASTAP_SIP_ENABLED", "true").strip().lower() in ("true", "1", "yes")
+# When the first attempt finds no match, try the same narrow search once more
+# at full resolution with more stars (`-z 1 -s 1000`) before the wide retry
+# below. astap's automatic downsampling (×2 or ×3) merges the stars of a
+# crowded field: in December 2026 this solved 23 of the 53 frames astap had
+# given up on (globular cluster M3, narrowband NGC281, faint ASI585MC frames),
+# about 2-4 s each. Runs only on a frame the first attempt failed.
+ASTAP_RETRY_FULL_RESOLUTION: bool = _get("ASTAP_RETRY_FULL_RESOLUTION", "true").strip().lower() in ("true", "1", "yes")
 # When the first attempt (narrow, header-based search window) completes
 # cleanly but finds no match, retry once with a wide/effectively-blind search
 # radius before giving up. Worth having on by default: the header's own
@@ -1226,6 +1233,7 @@ _OVERRIDABLE: dict[str, type] = {
     # ASTAP
     "ASTAP_FOV_HINT": float,
     "ASTAP_RETRY_WIDE_SEARCH": None,  # special: bool from string
+    "ASTAP_RETRY_FULL_RESOLUTION": None,  # special: bool from string
     "ASTAP_WIDE_SEARCH_RADIUS_DEG": float,
     "ASTAP_TIMEOUT_SEC": float,
     "ASTAP_WIDE_SEARCH_TIMEOUT_SEC": float,
@@ -1237,7 +1245,7 @@ _OVERRIDABLE: dict[str, type] = {
 
 _BOOL_KEYS = {
     "CHART_ENABLED", "CHART_GIF_ENABLED", "NORMALIZE_ENABLED",
-    "FORCED_PHOTOMETRY_ENABLED", "ASTAP_RETRY_WIDE_SEARCH",
+    "FORCED_PHOTOMETRY_ENABLED", "ASTAP_RETRY_WIDE_SEARCH", "ASTAP_RETRY_FULL_RESOLUTION",
     "PHOTOMETRY_COLOR_TERM_ENABLED",
 }
 

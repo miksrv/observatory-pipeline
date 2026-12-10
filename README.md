@@ -525,6 +525,7 @@ All settings are loaded from environment variables via `config.py`. Here is the 
 | `ASTAP_CATALOGS` | `/astap/catalogs` | No | Path to ASTAP star catalog directory |
 | `ASTAP_FOV_HINT` | `0` | No | Field-of-view hint in degrees for faster plate solving. Set to 0 for auto-detection from FITS headers. Providing your telescope's approximate FOV (e.g., `1.5`) significantly speeds up plate solving. |
 | `ASTAP_TIMEOUT_SEC` | `60` | No | Wall-clock limit for one ordinary (narrow-search) astap invocation. The subprocess is killed and the solve reported as failed past this. |
+| `ASTAP_RETRY_FULL_RESOLUTION` | `true` | No | When astap finds no solution, try the same narrow search once more without downsampling and with more stars (`-z 1 -s 1000`) before the wide search. Solves crowded fields (globular clusters) that astap's own downsampling merges; 2-4 s on a frame that failed. |
 | `ASTAP_RETRY_WIDE_SEARCH` | `true` | No | Retry a failed narrow solve with a blind wide search instead of giving up. Costs a much longer solve on frames that were never going to solve, so turn it off if throughput matters more than recovering badly-pointed frames. |
 | `ASTAP_WIDE_SEARCH_RADIUS_DEG` | `30` | No | Search radius in degrees for that wide retry. |
 | `ASTAP_WIDE_SEARCH_TIMEOUT_SEC` | `240` | No | Wall-clock limit for the wide retry, separate from `ASTAP_TIMEOUT_SEC` because a blind search legitimately takes far longer. |
