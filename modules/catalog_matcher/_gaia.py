@@ -3,11 +3,18 @@ modules/catalog_matcher/_gaia.py — Gaia DR3 querying and matching.
 
 Gaia DR3 comes from the sources in `GAIA_SOURCES`, in order of preference
 (`_sources.SourceRotation`, as for 2MASS and Pan-STARRS): `esa`, the ESA Gaia
-archive through astroquery, and `ari`, the full copy of `gaiadr3.gaia_source`
-at ARI Heidelberg's TAP service. Both give the same `source_id`, so a star's
-history does not split by source. The ESA archive was offline for the DR4
-release from 2026-11-25 to 2026-12-02, and about 2400 frames went without Gaia
-(no zero point, every Gaia star a false UNKNOWN candidate).
+archive, and `ari`, the full copy of `gaiadr3.gaia_source` at ARI Heidelberg's
+TAP service. Both are asked through `_tap.query()` with the same ADQL and give
+the same `source_id`, so a star's history does not split by source. The ESA
+archive was offline for the DR4 release from 2026-11-25 to 2026-12-02, and
+about 2400 frames went without Gaia (no zero point, every Gaia star a false
+UNKNOWN candidate).
+
+A cone is answered brightest first, at most `GAIA_MAX_STARS` stars
+(`ORDER BY phot_g_mean_mag`). The old distance-ordered cut of 50 000 stars left
+the corners of a dense Milky Way frame (M27, M33 fields) with no Gaia at all; a
+magnitude cut is uniform across the field, so a capped answer is complete down
+to the faintest G it holds, and that depth is logged.
 
 Internal helpers only — not part of this package's public surface, except
 `get_gaia_stars()` which is re-exported by `__init__.py`.
@@ -15,40 +22,17 @@ Internal helpers only — not part of this package's public surface, except
 
 from __future__ import annotations
 
-import io
 import logging
 import math
-import socket
 import warnings
-
-import httpx
 
 import astropy.units as u
 import numpy as np
 from astropy.coordinates import SkyCoord
-from astropy.io.votable import parse as parse_votable
 from astropy.time import Time
 
 import config
 
-
-def _archive_timeout() -> float | None:
-    """`GAIA_ARCHIVE_TIMEOUT_SEC` as a socket timeout; 0 or less = none (a 0 would mean non-blocking)."""
-    timeout = config.GAIA_ARCHIVE_TIMEOUT_SEC
-    return timeout if timeout > 0 else None
-
-
-# Importing astroquery.gaia builds the shared client, and its constructor
-# already asks the archive for status messages — before any hook below can
-# be installed. Bound that request too, so a silent archive cannot hang the
-# worker's start (astroquery catches the timeout and prints a notice).
-# `_gaia_archive` takes `Gaia` from here, so this is the first import.
-_previous_default_timeout = socket.getdefaulttimeout()
-socket.setdefaulttimeout(_archive_timeout())
-try:
-    from astroquery.gaia import Gaia
-finally:
-    socket.setdefaulttimeout(_previous_default_timeout)
 
 from . import _outcome
 from ._cache import (
@@ -59,6 +43,7 @@ from ._cache import (
     _cache_set,
 )
 from ._sources import GAIA_ARCHIVE_LABEL, SourceRotation, unique
+from ._tap import ESA_SYNC_URL, TapQueryFailed, query as _tap_query
 
 logger = logging.getLogger(__name__)
 
@@ -68,11 +53,8 @@ ARI = "ari"
 SOURCE_LABELS = {ESA: GAIA_ARCHIVE_LABEL, ARI: "ARI Heidelberg"}
 
 _ARI_SYNC_URL = "https://gaia.ari.uni-heidelberg.de/tap/sync"
-# Rows per ARI cone. M33 within 1.1° holds ~53 000 Gaia stars (6 s); the
-# service's own hard limit is 10 million.
-_ARI_ROW_LIMIT = 300_000
 # The columns `_stars_from_table()` reads, by their gaia_source names.
-_ARI_COLUMNS = (
+_COLUMNS = (
     "source_id", "ra", "dec", "phot_g_mean_mag", "pmra", "pmdec", "ref_epoch",
     "bp_rp", "ruwe", "phot_variable_flag", "duplicated_source",
 )
@@ -83,51 +65,6 @@ _rotation = SourceRotation()
 def source_label(source: str) -> str:
     """A GAIA_SOURCES entry as the logs and the catalog health report name it."""
     return SOURCE_LABELS.get(source, source)
-
-# ---------------------------------------------------------------------------
-# Configure Gaia query limits
-# Default ROW_LIMIT is 50, which is far too few for typical FITS frames
-# with thousands of sources. Increase to 50000 to cover most use cases.
-# ---------------------------------------------------------------------------
-Gaia.ROW_LIMIT = 50000
-
-
-def _bound_archive_sockets(client) -> bool:
-    """
-    Give every HTTP connection the Gaia archive client opens a socket timeout
-    of `GAIA_ARCHIVE_TIMEOUT_SEC` (read when the connection is made, so a
-    remote setting applies; 0 = none). astroquery's TAP client builds plain
-    `http.client` connections with no timeout, so an archive that accepts a
-    query and never answers holds the frame forever — a Pan-STARRS cone over
-    M33 sat on an open socket for 30 h on 2026-11-04, and the worker's whole
-    task with it. With the timeout the stall raises, the source counts as
-    failed and the next one (or no catalog) takes over.
-
-    The hook sits on astroquery internals; if they change, the client is left
-    as it is and a warning says so (the test suite checks the installed
-    version). Returns whether the timeout was installed.
-    """
-    try:
-        handler = client._Tap__connHandler._TapConn__connectionHandler
-        plain = handler.get_connection
-        secure = handler.get_connection_secure
-    except AttributeError:
-        logger.warning(
-            "Gaia archive: astroquery's connection internals changed — queries have no client-side "
-            "timeout, a stalled archive can hold a frame indefinitely"
-        )
-        return False
-
-    def _timed(conn):
-        conn.timeout = _archive_timeout()
-        return conn
-
-    handler.get_connection = lambda **kwargs: _timed(plain(**kwargs))
-    handler.get_connection_secure = lambda verbose=False: _timed(secure(verbose))
-    return True
-
-
-_bound_archive_sockets(Gaia)
 
 
 def _finite_or_none(row, column: str) -> float | None:
@@ -146,56 +83,41 @@ def _finite_or_none(row, column: str) -> float | None:
     return value if math.isfinite(value) else None
 
 
-class GaiaQueryFailed(RuntimeError):
-    """A Gaia DR3 source answered, but not with a complete result."""
+# One name for "a Gaia source answered, but not with a usable result".
+GaiaQueryFailed = TapQueryFailed
+
+
+def _gaia_adql(ra: float, dec: float, radius_deg: float, cap: int) -> str:
+    """
+    The cone, brightest stars first, at most `cap` of them. `ORDER BY` on
+    magnitude makes a capped answer a uniform magnitude cut across the whole
+    cone; ordered by distance (astroquery's cone_search) it was a hole around
+    the frame's edge. NULL magnitudes sort last, and `_stars_from_table()`
+    drops them anyway.
+    """
+    return (
+        f"SELECT TOP {cap} {', '.join(_COLUMNS)} FROM gaiadr3.gaia_source "
+        f"WHERE 1=CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {ra:.6f}, {dec:.6f}, {radius_deg:.6f})) "
+        f"ORDER BY phot_g_mean_mag ASC"
+    )
+
+
+def _query_tap(url: str, service: str, ra: float, dec: float, radius_deg: float):
+    """Gaia DR3 stars of the cone from a TAP sync endpoint, as an astropy Table (see `_tap.query()`)."""
+    cap = config.GAIA_MAX_STARS
+    # MAXREC one above the TOP: the server then reports OVERFLOW instead of
+    # silently cutting at its own default.
+    return _tap_query(url, _gaia_adql(ra, dec, radius_deg, cap), cap + 1, service=service)
+
+
+def _query_esa(ra: float, dec: float, radius_deg: float):
+    """Gaia DR3 stars of the cone from the ESA archive."""
+    return _query_tap(ESA_SYNC_URL, SOURCE_LABELS[ESA], ra, dec, radius_deg)
 
 
 def _query_ari(ra: float, dec: float, radius_deg: float):
-    """
-    Gaia DR3 stars within the cone from ARI Heidelberg's synchronous TAP
-    endpoint, as an astropy Table. Raises on any transport or server error,
-    on an error VOTable, and on an answer cut at `_ARI_ROW_LIMIT`: a partial
-    catalog cached as complete would make every missing star a false
-    UNKNOWN. Socket timeouts are `GAIA_ARCHIVE_TIMEOUT_SEC`, as for ESA.
-    """
-    query = (
-        f"SELECT {', '.join(_ARI_COLUMNS)} FROM gaiadr3.gaia_source "
-        f"WHERE 1=CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {ra:.6f}, {dec:.6f}, {radius_deg:.6f}))"
-    )
-    response = httpx.post(
-        _ARI_SYNC_URL,
-        data={
-            "REQUEST": "doQuery",
-            "LANG": "ADQL",
-            "FORMAT": "votable",
-            "MAXREC": str(_ARI_ROW_LIMIT),
-            "QUERY": query,
-        },
-        timeout=httpx.Timeout(_archive_timeout()),
-    )
-    response.raise_for_status()
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        votable = parse_votable(io.BytesIO(response.content))
-    statuses = [
-        str(info.value).upper()
-        for resource in votable.resources
-        for info in resource.infos
-        if info.name == "QUERY_STATUS"
-    ]
-    if "ERROR" in statuses:
-        raise GaiaQueryFailed("ARI Heidelberg reported a query error")
-    if "OVERFLOW" in statuses:
-        raise GaiaQueryFailed(f"more than {_ARI_ROW_LIMIT} rows within {radius_deg:.2f}° — answer would be partial")
-    table = votable.get_first_table().to_table(use_names_over_ids=True)
-    if len(table) >= _ARI_ROW_LIMIT:
-        raise GaiaQueryFailed(f"more than {_ARI_ROW_LIMIT} rows within {radius_deg:.2f}° — answer would be partial")
-    return table
-
-
-def _query_esa(coord: SkyCoord, radius) -> object:
-    """Gaia DR3 stars within the cone from the ESA archive (astroquery), as an astropy Table."""
-    return Gaia.cone_search(coord, radius=radius).get_results()
+    """Gaia DR3 stars of the cone from ARI Heidelberg."""
+    return _query_tap(_ARI_SYNC_URL, SOURCE_LABELS[ARI], ra, dec, radius_deg)
 
 
 def _query_gaia(ra_center: float, dec_center: float, fov_deg: float) -> list[dict]:
@@ -223,7 +145,10 @@ def _query_gaia(ra_center: float, dec_center: float, fov_deg: float) -> list[dic
     # narrower frame filling the bucket first leaves a wider one's edge
     # unqueried. See _cache._cache_fov_deg().
     key_fov = _cache_fov_deg(fov_deg)
-    cache_key = f"gaia:{key_ra:.1f}:{key_dec:.1f}:{key_fov:.1f}"
+    # The cap is part of the key: tiles cached before it existed were cut at
+    # 50 000 stars by distance and must never be read again.
+    cap = config.GAIA_MAX_STARS
+    cache_key = f"gaia{cap}:{key_ra:.1f}:{key_dec:.1f}:{key_fov:.1f}"
     cached = _cache_get(cache_key)
     if cached is not None:
         _outcome.record("Gaia DR3", _outcome.OK)
@@ -236,7 +161,6 @@ def _query_gaia(ra_center: float, dec_center: float, fov_deg: float) -> list[dic
         _outcome.record("Gaia DR3", _outcome.DISABLED)
         return []
 
-    coord = SkyCoord(ra=key_ra * u.deg, dec=key_dec * u.deg)
     # Use sqrt(2)/2 × fov_deg to cover the full field diagonal.
     # fov_deg is the larger dimension; for any aspect ratio the half-diagonal
     # is at most fov_deg × sqrt(2)/2, so this radius covers all corners.
@@ -246,7 +170,7 @@ def _query_gaia(ra_center: float, dec_center: float, fov_deg: float) -> list[dic
         if source == ARI:
             table = _query_ari(key_ra, key_dec, radius_deg)
         elif source == ESA:
-            table = _query_esa(coord, radius_deg * u.deg)
+            table = _query_esa(key_ra, key_dec, radius_deg)
         else:
             raise GaiaQueryFailed(f"unknown GAIA_SOURCES entry {source!r} (expected esa or ari)")
         # A source answering without the basic columns (a maintenance page
@@ -254,7 +178,17 @@ def _query_gaia(ra_center: float, dec_center: float, fov_deg: float) -> list[dic
         missing = [c for c in ("source_id", "ra", "dec", "phot_g_mean_mag") if c not in table.colnames]
         if missing:
             raise GaiaQueryFailed(f"answer lacks column(s) {', '.join(missing)}")
-        return _stars_from_table(table)
+        stars = _stars_from_table(table)
+        if len(table) >= cap:
+            # Complete only down to the faintest G returned — uniformly over
+            # the whole cone, unlike the old distance cut. Kept and cached.
+            depth = max((s["phot_g_mean_mag"] for s in stars), default=None)
+            logger.warning(
+                "Gaia DR3 answer from %s capped at GAIA_MAX_STARS=%d: complete to G=%s only (ra=%.3f dec=%.3f)",
+                source_label(source), cap,
+                f"{depth:.2f}" if depth is not None else "?", ra_center, dec_center,
+            )
+        return stars
 
     answer = _rotation.first_answering(
         sources, ask,

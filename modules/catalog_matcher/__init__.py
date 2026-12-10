@@ -61,8 +61,8 @@ tests/test_catalog_matcher.py exercises directly (`cm._query_gaia(...)`,
 
 Every test that PATCHES a catalog's query function or client class (rather than just
 calling it directly) targets the specific submodule it's defined in —
-`patch("modules.catalog_matcher._gaia.Gaia", ...)`, not
-`patch("modules.catalog_matcher.Gaia", ...)` — because `_match.py`'s own `match()`
+`patch("modules.catalog_matcher._gaia._query_esa", ...)`, not
+`patch("modules.catalog_matcher._query_esa", ...)` — because `_match.py`'s own `match()`
 calls each catalog through a qualified submodule reference (`_gaia._query_gaia(...)`)
 rather than a bare imported name, for exactly this reason. See `_match.py`'s own
 docstring and `.claude/agent-memory/python-senior-dev/feedback_module_to_package_split.md`.
