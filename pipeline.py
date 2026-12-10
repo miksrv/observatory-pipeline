@@ -357,6 +357,13 @@ async def analyze_frame(
     # that extra= does not clash with that built-in attribute.
     extra = {"fits_filename": basename}
 
+    if not os.path.isfile(fits_path):
+        # A stale item (the file was archived or deleted since it was
+        # queued): stop before anything is registered. It used to go on and
+        # POST an empty frame record, which the API refused for want of
+        # obs_time (three such items on 2026-11-28).
+        raise FileNotFoundError(f"FITS file not found: {fits_path}")
+
     # ------------------------------------------------------------------
     # Step 0 — Refuse what isn't a single exposure; one-shot-colour frames
     # become mono before anything reads them

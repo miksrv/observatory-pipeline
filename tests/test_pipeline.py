@@ -3632,3 +3632,16 @@ class TestObjectFromFilename:
         header = {"object_name": "_UNKNOWN", "observation": {"object": None}}
         assert pipeline._apply_filename_object_fallback(header, "Light_L_300_2024.fits") == "_UNKNOWN"
         assert header["observation"]["object"] is None
+
+
+@pytest.mark.asyncio
+async def test_analyze_frame_refuses_a_missing_file_before_registering(mock_modules, tmp_path):
+    """
+    2026-11-28: three stale ANALYZE items named incoming paths that had
+    already been archived; analysis went on and POSTed a frame without
+    obs_time (a 400). A missing file now fails the item before any API call.
+    """
+    with pytest.raises(FileNotFoundError):
+        await pipeline.analyze_frame(str(tmp_path / "gone" / "M51_Light_L_300_2026-01-01T00-00-00.fits"))
+
+    pipeline.api_client.post_frame.assert_not_awaited()
