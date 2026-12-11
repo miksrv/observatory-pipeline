@@ -439,22 +439,46 @@ class TestRunRecovery:
         )
         assert result == []
 
-    async def test_uncalibrated_frame_leaves_mag_calibrated_none(self, scene, monkeypatch):
-        """Same convention as photometry.py: zero_point=None -> calibrated=False, mag_calibrated=None."""
+    async def test_uncalibrated_frame_forces_mpc_objects_only(self, scene, monkeypatch):
+        """Without a zero point a forced Gaia measurement would carry no
+        magnitude (narrowband: 15 919 such rows on one Ha frame), so Gaia
+        positions are skipped; an MPC object is still forced, uncalibrated,
+        the same convention as photometry.py."""
         _, wcs = scene
         monkeypatch.setattr(config, "FORCED_PHOTOMETRY_ENABLED", True)
         monkeypatch.setattr(config, "FORCED_PHOTOMETRY_MAG_LIMIT", 20.0)
         gaia = [_gaia_star(wcs, 100, 100, "gaia-uncal", mag=17.5)]
+        mpc = [_mpc_object(wcs, 100, 150, "2014 RY1")]
 
         result = await fp.run(
-            _FITS_PATH, sources=[], gaia_stars=gaia, mpc_objects=[], wcs=wcs,
+            _FITS_PATH, sources=[], gaia_stars=gaia, mpc_objects=mpc, wcs=wcs,
             naxis1=320, naxis2=320, zero_point=None, zero_point_err=None, obs_time=None,
         )
 
-        assert len(result) == 1
+        assert [r["catalog_name"] for r in result] == ["MPC"]
         assert result[0]["calibrated"] is False
         assert result[0]["mag_calibrated"] is None
         assert result[0]["mag_instrumental"] is not None
+
+    async def test_unforced_gaia_stars_still_blend_an_mpc_object(self, scene, monkeypatch):
+        """Gaia positions are not forced without a zero point, but a Gaia
+        star beside an MPC object still makes it a blend: the aperture would
+        measure both."""
+        _, wcs = scene
+        monkeypatch.setattr(config, "FORCED_PHOTOMETRY_ENABLED", True)
+        monkeypatch.setattr(config, "FORCED_PHOTOMETRY_MAG_LIMIT", 20.0)
+        monkeypatch.setattr(config, "FORCED_PHOTOMETRY_MIN_SNR", 3.0)
+        monkeypatch.setattr(config, "FORCED_PHOTOMETRY_BLEND_FWHM", 2.0)
+        gaia = [_gaia_star(wcs, 102, 150, "gaia-beside", mag=17.5)]
+        mpc = [_mpc_object(wcs, 100, 150, "2014 RY1")]
+
+        result = await fp.run(
+            _FITS_PATH, sources=[], gaia_stars=gaia, mpc_objects=mpc, wcs=wcs,
+            naxis1=320, naxis2=320, zero_point=None, zero_point_err=None, obs_time=None,
+            psf_fwhm_arcsec=3.0,
+        )
+
+        assert result == []
 
 
 # ---------------------------------------------------------------------------

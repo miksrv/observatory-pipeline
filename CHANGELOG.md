@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.2
+
+### Patch Changes
+
+- Forced photometry: Gaia positions are no longer forced on a frame without a zero point (narrowband or 8-bit frame, failed calibration). Such a measurement had no magnitude and only made rows: an Ha frame of NGC6992 posted 18 000 sources, 15 919 of them forced Gaia stars without `mag`. MPC objects are still forced. Re-ANALYZE narrowband frames to drop the rows they already have
+
 ## 1.8.1
 
 ### Patch Changes

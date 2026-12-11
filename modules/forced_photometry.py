@@ -30,6 +30,8 @@ Scope decisions for this pass:
   - Catalogs: Gaia DR3 + MPC/SkyBot only. 2MASS/Pan-STARRS are not forced
     here (still available via forward matching in catalog_matcher.py) —
     left for a possible future pass.
+  - Gaia only on a calibrated frame: without a zero point a forced Gaia
+    measurement has no magnitude, so only MPC objects are forced there.
   - A genuine non-detection (flux consistent with zero within the noise,
     below FORCED_PHOTOMETRY_MIN_SNR) is silently dropped, not reported as an
     "upper limit" — the API's source payload (docs/API.md §2) has no field
@@ -499,9 +501,10 @@ async def run(
     zero_point, zero_point_err:
         This frame's Gaia DR3 photometric zero-point from photometry.py's
         own calibration step (pipeline.py reads it off any already-measured
-        source's "zero_point" field). None skips calibration exactly like an
-        ordinary source with too few Gaia references — mag_calibrated stays
-        None for every forced measurement in that case.
+        source's "zero_point" field). None (narrowband, 8-bit, failed
+        calibration) means no Gaia position is forced at all — the result
+        would carry no magnitude; Gaia stars still count as blend
+        neighbours. MPC objects are still forced, with mag_calibrated None.
     obs_time:
         ISO 8601 observation timestamp — used to proper-motion-correct Gaia
         positions to this frame's actual epoch. MPC positions need no such
@@ -555,11 +558,25 @@ async def run(
         if s.get("catalog_name") == "MPC" and s.get("catalog_id")
     }
 
-    eligible_gaia = [
-        g for g in gaia_stars
-        if g.get("source_id") not in already_matched_gaia
-        and g.get("phot_g_mean_mag", math.inf) <= config.FORCED_PHOTOMETRY_MAG_LIMIT
-    ]
+    # Without a zero point (narrowband or 8-bit frame, failed calibration) a
+    # forced Gaia measurement carries no magnitude: `mag` stays None, so it
+    # adds nothing to a light curve and only says "the star is there". On an
+    # Ha frame of NGC6992 that was 15 919 of 18 000 rows. Gaia stars still
+    # serve as blend neighbours below; MPC objects are still forced, since a
+    # mover's position is worth recording without a magnitude.
+    if zero_point is None:
+        eligible_gaia: list[dict] = []
+        if gaia_stars:
+            logger.info(
+                "forced_photometry: no zero point for %s — Gaia positions skipped, "
+                "only MPC objects are forced", fits_filename,
+            )
+    else:
+        eligible_gaia = [
+            g for g in gaia_stars
+            if g.get("source_id") not in already_matched_gaia
+            and g.get("phot_g_mean_mag", math.inf) <= config.FORCED_PHOTOMETRY_MAG_LIMIT
+        ]
     eligible_mpc = [
         m for m in mpc_objects
         if m.get("designation") not in already_matched_mpc
