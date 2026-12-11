@@ -594,6 +594,8 @@ predicted pixel. A single-hypothesis test justifies the low `FORCED_PHOTOMETRY_M
   epoch.
 - Photometry math (aperture sizing, gain, sigma-clipped sky, colour term) is a hand-kept copy of
   `photometry.py`'s.
+- **Gaia only on a calibrated frame:** with no zero point (narrowband, 8-bit, failed calibration) a
+  forced Gaia measurement has no magnitude, so only MPC objects are forced.
 - **Skipped:** aperture off-frame; saturated pixel inside the circular aperture (`_aperture_max()`);
   another catalog entry within `FORCED_PHOTOMETRY_BLEND_FWHM` × FWHM; significance below the SNR
   threshold (dropped — the wire has no "upper limit" field); calibrated magnitude off Gaia G by
