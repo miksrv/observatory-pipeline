@@ -191,85 +191,6 @@ async def post_sources(frame_id: str, filename: str, sources: list) -> list | No
 
 
 # ---------------------------------------------------------------------------
-# ML-7-4: get_sources_near
-# ---------------------------------------------------------------------------
-
-@_retry
-async def _get_sources_near_with_retry(
-    ra: float,
-    dec: float,
-    radius_arcsec: float,
-    before_time: str,
-) -> list:
-    """Inner retryable core for get_sources_near."""
-    params = {
-        "ra": ra,
-        "dec": dec,
-        "radius_arcsec": radius_arcsec,
-        "before_time": before_time,
-    }
-
-    async with _make_client() as client:
-        response = await client.get("/sources/near", params=params)
-
-        if response.status_code >= 500:
-            response.raise_for_status()
-
-        resp_json = response.json()
-
-    data = resp_json.get("data", resp_json) if isinstance(resp_json, dict) else resp_json
-    return data if isinstance(data, list) else []
-
-
-async def get_sources_near(
-    ra: float,
-    dec: float,
-    radius_arcsec: float,
-    before_time: str,
-) -> list:
-    """
-    Retrieve historical sources near a sky position from the API.
-
-    Parameters
-    ----------
-    ra, dec:
-        Sky coordinates in decimal degrees.
-    radius_arcsec:
-        Cone radius in arcseconds.
-    before_time:
-        ISO 8601 timestamp — only return sources from frames before this time.
-    uncatalogued_only:
-        Only return observations of sources with no catalog identity (or an
-        MPC one) — the only history the moving-object test can use; see
-        modules/anomaly_detector/_prefetch.py. Ignored by an API that
-        predates it, which then returns everything.
-
-    Returns
-    -------
-    list
-        List of source dicts, or [] on any failure.
-    """
-    logger.debug(
-        "GET /sources/near ra=%.4f dec=%.4f radius=%.1f",
-        ra,
-        dec,
-        radius_arcsec,
-        extra={"frame_id": None, "fits_filename": None},
-    )
-    try:
-        return await _get_sources_near_with_retry(ra, dec, radius_arcsec, before_time)
-    except Exception as exc:
-        logger.error(
-            "Error querying /sources/near ra=%.4f dec=%.4f: %s",
-            ra,
-            dec,
-            exc,
-            extra={"frame_id": None, "fits_filename": None},
-        )
-        return []
-
-
-# ---------------------------------------------------------------------------
 # ML-7-5: get_sources_near_batch (BATCH)
 # ---------------------------------------------------------------------------
 
@@ -372,67 +293,6 @@ async def get_sources_near_batch(
 
 
 # ---------------------------------------------------------------------------
-# get_source_track
-# ---------------------------------------------------------------------------
-
-@_retry
-async def _get_source_track_with_retry(source_id: str) -> list:
-    """Inner retryable core for get_source_track."""
-    async with _make_client() as client:
-        response = await client.get(f"/sources/{source_id}/track")
-
-        if response.status_code == 404:
-            return []
-
-        if response.status_code >= 500:
-            response.raise_for_status()
-
-        resp_json = response.json()
-
-    data = resp_json.get("epochs") if isinstance(resp_json, dict) else None
-    return data if isinstance(data, list) else []
-
-
-async def get_source_track(source_id: str) -> list:
-    """
-    Retrieve the per-epoch position track for a source: every frame it was
-    observed on, chronologically, with the (ra, dec) it was actually
-    detected at on that specific frame plus enough frame metadata
-    (filename, object) to locate the FITS file in the local archive.
-
-    Used by modules/finder_chart.py to build the per-source finder chart.
-
-    Parameters
-    ----------
-    source_id:
-        The `sources.id` this anomaly was attached to (from `_source_id` —
-        see pipeline.py Step 7).
-
-    Returns
-    -------
-    list
-        List of epoch dicts (frame_id, filename, object, obs_time, ra, dec,
-        mag), chronologically ordered. [] on any failure or if the source
-        has no observations.
-    """
-    logger.debug(
-        "GET /sources/%s/track",
-        source_id,
-        extra={"frame_id": None, "fits_filename": None},
-    )
-    try:
-        return await _get_source_track_with_retry(source_id)
-    except Exception as exc:
-        logger.error(
-            "Error querying /sources/%s/track: %s",
-            source_id,
-            exc,
-            extra={"frame_id": None, "fits_filename": None},
-        )
-        return []
-
-
-# ---------------------------------------------------------------------------
 # get_source_tracks_batch (BATCH)
 # ---------------------------------------------------------------------------
 
@@ -460,7 +320,7 @@ async def _get_source_tracks_batch_with_retry(source_ids: list[str]) -> dict:
 async def get_source_tracks_batch(source_ids: list[str]) -> dict:
     """
     Retrieve the per-epoch position track for MULTIPLE sources in a single
-    batch request — the batch counterpart of get_source_track(), used by
+    batch request, used by
     modules/finder_chart.py so that a frame with several anomalies fetches
     every one of their tracks in one round trip instead of one GET per
     source_id.
@@ -473,8 +333,8 @@ async def get_source_tracks_batch(source_ids: list[str]) -> dict:
     Returns
     -------
     dict
-        Dictionary mapping source_id -> list of epoch dicts (chronologically
-        ordered, same shape as get_source_track()'s return value). A
+        Dictionary mapping source_id -> list of epoch dicts (frame_id,
+        filename, object, obs_time, ra, dec, mag; chronologically ordered). A
         source_id missing from the response (unknown to the API, or the API
         predates this endpoint) is absent from the dict — callers should
         treat that the same as an empty track. Returns {} on any failure.

@@ -716,8 +716,7 @@ touches its input (CFA frames are converted in a throwaway copy).
 Package split by resource (`frames.py`, `sources.py`, `anomalies.py`, `tasks.py`, `settings.py`,
 shared `_shared.py`), all re-exported from `__init__.py`. `httpx` async + `tenacity` retries.
 Sends `X-API-Key`, JSON headers and `X-Pipeline-Version` (`version.py`, the top `CHANGELOG.md`
-heading; the API shows it on its dashboard). Older single-position endpoints (`/sources/near`,
-`/frames/covering`, `/sources/{id}/track`) are still exported but unused.
+heading; the API shows it on its dashboard).
 
 Sized for shared hosting: every call has a 30 s timeout except `POST /frames/{id}/sources`
 (`API_SOURCES_TIMEOUT_SEC` — a timed-out POST used to be retried while the first was still

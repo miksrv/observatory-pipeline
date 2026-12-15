@@ -24,12 +24,9 @@ Full list:
   post_frame(frame_data)                                    → str (frame_id)
   post_sources(frame_id, filename, sources)                 → list[str | None] | None
   post_anomalies(frame_id, filename, anomalies)             → None
-  get_sources_near(ra, dec, radius_arcsec, before_time)     → list
-  get_frames_covering(ra, dec, before_time)                 → list
   get_nearest_frame_before(object_name, before_time)        → dict | None
   get_sources_near_batch(positions, radius_arcsec, before_time)  → dict | None
   get_frames_covering_batch(positions, before_time)         → dict | None
-  get_source_track(source_id)                               → list
   get_source_tracks_batch(source_ids)                       → dict
   upload_source_chart(source_id, png_bytes, style, frame_count)  → bool
 
@@ -63,7 +60,6 @@ from .anomalies import post_anomalies
 from .frames import (
     get_frame,
     get_frames,
-    get_frames_covering,
     get_frames_covering_batch,
     get_frame_sources,
     get_nearest_frame_before,
@@ -72,9 +68,7 @@ from .frames import (
 from .pipelines import post_catalog_status
 from .settings import get_settings
 from .sources import (
-    get_source_track,
     get_source_tracks_batch,
-    get_sources_near,
     get_sources_near_batch,
     post_sources,
     upload_source_chart,
@@ -94,12 +88,9 @@ __all__ = [
     "post_frame",
     "post_sources",
     "post_anomalies",
-    "get_sources_near",
-    "get_frames_covering",
     "get_nearest_frame_before",
     "get_sources_near_batch",
     "get_frames_covering_batch",
-    "get_source_track",
     "get_source_tracks_batch",
     "upload_source_chart",
     "get_frames",

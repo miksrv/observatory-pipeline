@@ -87,78 +87,10 @@ async def post_frame(frame_data: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
-# ML-7-4: get_frames_covering
-# ---------------------------------------------------------------------------
-
-@_retry
-async def _get_frames_covering_with_retry(
-    ra: float,
-    dec: float,
-    before_time: str,
-) -> list:
-    """Inner retryable core for get_frames_covering."""
-    params = {
-        "ra": ra,
-        "dec": dec,
-        "before_time": before_time,
-    }
-
-    async with _make_client() as client:
-        response = await client.get("/frames/covering", params=params)
-
-        if response.status_code >= 500:
-            response.raise_for_status()
-
-        resp_json = response.json()
-
-    data = resp_json.get("data", resp_json) if isinstance(resp_json, dict) else resp_json
-    return data if isinstance(data, list) else []
-
-
-async def get_frames_covering(
-    ra: float,
-    dec: float,
-    before_time: str,
-) -> list:
-    """
-    Retrieve frames that covered a given sky position prior to a timestamp.
-
-    Parameters
-    ----------
-    ra, dec:
-        Sky coordinates in decimal degrees.
-    before_time:
-        ISO 8601 timestamp — only return frames observed before this time.
-
-    Returns
-    -------
-    list
-        List of frame dicts, or [] on any failure.
-    """
-    logger.debug(
-        "GET /frames/covering ra=%.4f dec=%.4f",
-        ra,
-        dec,
-        extra={"frame_id": None, "fits_filename": None},
-    )
-    try:
-        return await _get_frames_covering_with_retry(ra, dec, before_time)
-    except Exception as exc:
-        logger.error(
-            "Error querying /frames/covering ra=%.4f dec=%.4f: %s",
-            ra,
-            dec,
-            exc,
-            extra={"frame_id": None, "fits_filename": None},
-        )
-        return []
-
-
-# ---------------------------------------------------------------------------
 # get_nearest_frame_before — the single most recent frame of an object
 # strictly before a given time. Used by modules/finder_chart.py's
 # "before_after" chart style (see docs/API.md section 13) — distinct from
-# get_frames_covering above, which is a spatial "was this position ever
+# get_frames_covering_batch, which is a spatial "was this position ever
 # imaged" query, not a temporal "what's this object's previous frame" one.
 # ---------------------------------------------------------------------------
 
