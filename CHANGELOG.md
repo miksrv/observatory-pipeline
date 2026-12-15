@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.0
+
+### Minor Changes
+
+- Sources: forced photometry rows are sent with `forced: true` and read back on a standalone DETECT_ANOMALIES run, so the API can tell them from detections (requires observatory-api 1.9.0; an older API ignores the field)
+- API client: `get_sources_near()`, `get_frames_covering()` and `get_source_track()` are removed with their endpoints (observatory-api 1.9.0); nothing called them, the batch versions stay
+
 ## 1.8.2
 
 ### Patch Changes
