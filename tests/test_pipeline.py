@@ -383,6 +383,12 @@ def test_from_wire_source_carries_fwhm_and_flux():
     assert result["flux"] == 1234.5
 
 
+def test_from_wire_source_reconstructs_forced_flag():
+    """A stored forced-photometry row comes back as one, a detection does not."""
+    assert pipeline._from_wire_source({"ra": 1.0, "dec": 2.0, "forced": True})["_forced_photometry"] is True
+    assert pipeline._from_wire_source({"ra": 1.0, "dec": 2.0})["_forced_photometry"] is False
+
+
 def test_from_wire_source_reconstructs_near_edge():
     """
     Regression for the 2026-08-07 T_CrB coma fix: "near_edge" must round-trip

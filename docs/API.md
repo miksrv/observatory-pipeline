@@ -88,18 +88,6 @@ stops the retry loop first. HTTP 4xx errors are logged immediately and never ret
 
 ---
 
-### 4. Get Historical Sources Near a Sky Position
-
-**[GET /sources/near](#4-get-historical-sources-near-a-sky-position-1)**
-
----
-
-### 5. Get Frames Covering a Sky Position
-
-**[GET /frames/covering](#5-get-frames-covering-a-sky-position-1)**
-
----
-
 ### 6. Get Historical Sources Near Multiple Positions (Batch)
 
 **[POST /sources/near/batch](#6-get-historical-sources-near-multiple-positions-batch)**
@@ -109,12 +97,6 @@ stops the retry loop first. HTTP 4xx errors are logged immediately and never ret
 ### 7. Get Frames Covering Multiple Positions (Batch)
 
 **[POST /frames/covering/batch](#7-get-frames-covering-multiple-positions-batch)**
-
----
-
-### 8. Get a Source's Position Track
-
-**[GET /sources/{id}/track](#8-get-a-sources-position-track)**
 
 ---
 
@@ -459,6 +441,7 @@ Accept: application/json
 | `sources[].saturated` | bool | no | Default `false`. Mirrors `modules/astrometry/_extraction.py`'s `saturated` flag on the source dict — persisted so a later, decoupled `DETECT_ANOMALIES` task can reconstruct `anomaly_detector.py`'s saturated-suppression rule purely from stored data (see section 14 below) |
 | `sources[].near_edge` | bool | no | Default `false`. Mirrors `modules/astrometry/_extraction.py`'s (and `modules/subtraction.py`'s) `near_edge` flag — pixel position within `EDGE_MARGIN_FRAC` of any frame edge, where coma inflates a star's measured elongation for purely optical reasons. Persisted for the same reason as `saturated`: a decoupled `DETECT_ANOMALIES` re-run reconstructs `anomaly_detector.py`'s edge-aware `SPACE_DEBRIS` threshold purely from stored data (see section 14 below) |
 | `sources[].from_subtraction` | bool | no | Default `false`. Wire name for `modules/subtraction.py`'s internal `_from_subtraction` flag — `api_client.post_sources()` renames it and strips every other leading-underscore key before sending (see `api_client/sources.py`'s `_to_wire_source()`) |
+| `sources[].forced` | bool | no | Default `false`. Wire name for `modules/forced_photometry.py`'s `_forced_photometry` flag: the row is forced photometry at a catalog position, not a detection. Stored as `source_observations.forced` (requires observatory-api 1.9.0; an older API ignores it) |
 
 ### Response
 
@@ -650,167 +633,6 @@ Accept: application/json
 
 ---
 
-## 4. Get Historical Sources Near a Sky Position
-
-Returns all previously detected sources within a cone radius of a given sky position, observed before a given time. Not called by the pipeline — the anomaly detector uses the batch variant (section 6).
-
-### Request
-
-```
-GET /sources/near?ra={ra}&dec={dec}&radius_arcsec={radius}&before_time={iso8601}
-```
-
-**Headers:**
-
-```
-X-API-Key: <api-key>
-Accept: application/json
-```
-
-**Query parameters:**
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `ra` | float | yes | Right ascension of search centre in decimal degrees |
-| `dec` | float | yes | Declination of search centre in decimal degrees |
-| `radius_arcsec` | float | yes | Cone search radius in arcseconds. The pipeline uses `MATCH_CONE_ARCSEC` (default 5.0″) for stationary sources and `MOVING_CONE_ARCSEC` (default 30.0″) for moving object detection |
-| `before_time` | string (ISO 8601) | yes | Only return sources from frames observed strictly before this timestamp, e.g. `2024-03-15T22:01:34Z` |
-
-**Example:**
-
-```
-GET /sources/near?ra=202.461&dec=47.182&radius_arcsec=5.0&before_time=2024-03-15T22%3A01%3A34Z
-```
-
-### Response
-
-**Status: `200 OK`**
-
-```json
-{
-  "data": [
-    {
-      "ra": 202.4612,
-      "dec": 47.1819,
-      "mag": 14.21,
-      "flux": 44850.0,
-      "frame_id": "38",
-      "obs_time": "2024-03-14T21:55:12Z"
-    },
-    {
-      "ra": 202.4611,
-      "dec": 47.1820,
-      "mag": 14.24,
-      "flux": 45100.0,
-      "frame_id": "29",
-      "obs_time": "2024-03-10T23:11:45Z"
-    }
-  ]
-}
-```
-
-The response body may be either `{"data": [...]}` or a bare array `[...]` — the pipeline handles both formats.
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `data[].ra` | float | Source right ascension in decimal degrees |
-| `data[].dec` | float | Source declination in decimal degrees |
-| `data[].mag` | float\|null | Observed magnitude at the time of that frame |
-| `data[].flux` | float\|null | Aperture flux in ADU |
-| `data[].frame_id` | string | Frame in which this source was detected |
-| `data[].obs_time` | string | Observation time of that frame (ISO 8601) |
-
-Returns `{"data": []}` (empty array) when no prior detections exist — this is the normal case for a first observation.
-
-**Error responses:**
-
-| Status | When |
-|--------|------|
-| `400` | Missing or non-numeric `ra`, `dec`, or `radius_arcsec` |
-| `401` | Invalid or missing `X-API-Key` |
-
----
-
-## 5. Get Frames Covering a Sky Position
-
-Returns all previously processed frames whose field of view covered a given sky position, observed before a given time. Not called by the pipeline — the anomaly detector uses the batch variant (section 7). It establishes whether the sky area has ever been imaged — a source absent from history is only an anomaly if the area was actually observed before.
-
-### Request
-
-```
-GET /frames/covering?ra={ra}&dec={dec}&before_time={iso8601}
-```
-
-**Headers:**
-
-```
-X-API-Key: <api-key>
-Accept: application/json
-```
-
-**Query parameters:**
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `ra` | float | yes | Right ascension of sky point in decimal degrees |
-| `dec` | float | yes | Declination of sky point in decimal degrees |
-| `before_time` | string (ISO 8601) | yes | Only return frames observed strictly before this timestamp |
-
-**Example:**
-
-```
-GET /frames/covering?ra=202.461&dec=47.182&before_time=2024-03-15T22%3A01%3A34Z
-```
-
-### Response
-
-**Status: `200 OK`**
-
-```json
-{
-  "data": [
-    {
-      "id": "38",
-      "filename": "frame_20240314_215512.fits",
-      "obs_time": "2024-03-14T21:55:12Z",
-      "ra_center": 202.470,
-      "dec_center": 47.195,
-      "fov_deg": 1.25
-    },
-    {
-      "id": "29",
-      "filename": "frame_20240310_231145.fits",
-      "obs_time": "2024-03-10T23:11:45Z",
-      "ra_center": 202.469,
-      "dec_center": 47.196,
-      "fov_deg": 1.25
-    }
-  ]
-}
-```
-
-The response body may be either `{"data": [...]}` or a bare array `[...]` — the pipeline handles both formats.
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `data[].id` | string | Frame ID |
-| `data[].filename` | string | FITS filename |
-| `data[].obs_time` | string | Observation time (ISO 8601) |
-| `data[].ra_center` | float | Right ascension of frame centre in decimal degrees |
-| `data[].dec_center` | float | Declination of frame centre in decimal degrees |
-| `data[].fov_deg` | float | Field of view in degrees |
-
-Returns `{"data": []}` (empty array) when no prior coverage exists — this is how `FIRST_OBSERVATION` is detected.
-
-**Error responses:**
-
-| Status | When |
-|--------|------|
-| `400` | Missing or non-numeric `ra` or `dec` |
-| `401` | Invalid or missing `X-API-Key` |
-
----
-
 ## 6. Get Historical Sources Near Multiple Positions (Batch)
 
 Returns historical sources near multiple sky positions in a single batch request.
@@ -894,13 +716,16 @@ Accept: application/json
 | `results` | object | Dictionary mapping position index (as string "0", "1", ...) to list of source dicts |
 | `results["N"]` | array | List of historical sources near position N. Empty array if none found |
 
-Each source in the results has the same fields as the single-position endpoint (see section 4)
-**plus `filter`** (string\|null — the normalized filter of the frame that produced this
-detection, resolved server-side via a join against `frames.filter`; `source_observations` itself
-has no filter column). `modules/anomaly_detector/_history.py`'s `_same_filter_history()` uses this to
-restrict Δmag comparisons to same-filter epochs only (see CLAUDE.md's "Filters — real astronomy
-context") — this is the one field that differs between the batch and single-position response
-shapes; the single-position `GET /sources/near` (section 4) predates it and does not return it.
+Each historical detection in `results["N"]`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `ra`, `dec` | float | Position it was detected at, decimal degrees |
+| `mag` | float\|null | Calibrated magnitude on that frame |
+| `flux` | float\|null | Aperture flux in ADU |
+| `frame_id` | string | Frame it was detected on |
+| `obs_time` | string | Observation time of that frame (ISO 8601) |
+| `filter` | string\|null | Normalized filter of that frame, resolved server-side via a join against `frames.filter` (`source_observations` has no filter column). `modules/anomaly_detector/_history.py`'s `_same_filter_history()` uses it to restrict Δmag comparisons to same-filter epochs |
 
 **Error responses:**
 
@@ -989,7 +814,17 @@ Accept: application/json
 | `results` | object | Dictionary mapping position index (as string "0", "1", ...) to list of frame dicts |
 | `results["N"]` | array | List of frames covering position N. Empty array if none found |
 
-Each frame in the results has the same fields as the single-position endpoint (see section 5).
+Each frame in `results["N"]`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | string | Frame ID |
+| `filename` | string | FITS filename |
+| `obs_time` | string | Observation time (ISO 8601) |
+| `ra_center`, `dec_center` | float | Frame centre, decimal degrees |
+| `fov_deg` | float | Field of view (longest axis) in degrees |
+
+An empty list means no earlier frame covered the position: this is how `FIRST_OBSERVATION` is detected.
 
 **Error responses:**
 
@@ -1000,73 +835,11 @@ Each frame in the results has the same fields as the single-position endpoint (s
 
 ---
 
-## 8. Get a Source's Position Track
-
-Full chronological position track for a source — one entry per frame it was detected on, each
-with the (RA, Dec) it was *actually* detected at on that specific frame (a moving object's
-position differs epoch to epoch, so this is not the same as a single fixed source position).
-Not called by the pipeline: `modules/finder_chart/` fetches tracks through the batch variant
-(section 11).
-
-### Request
-
-```
-GET /sources/{id}/track
-```
-
-**Headers:**
-
-```
-X-API-Key: <api-key>
-Accept: application/json
-```
-
-### Response
-
-**Status: `200 OK`**
-
-```json
-{
-  "source_id": "6612f8a5e3b9c9.12345678",
-  "epochs": [
-    {
-      "frame_id": "6612f7b2a1234.87654321",
-      "filename": "Vesta_A807_FA_Light_L_60_2021-03-14T16-54-55.fits",
-      "object": "Vesta_A807_FA",
-      "obs_time": "2021-03-14T16:54:55Z",
-      "ra": 123.461,
-      "dec": 45.682,
-      "mag": 8.1
-    }
-  ]
-}
-```
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `source_id` | string | The queried source's id |
-| `epochs` | array | Chronologically ordered (oldest first). `[]` if the source has no observations |
-| `epochs[].frame_id` | string | The frame this epoch was detected on |
-| `epochs[].filename` | string | Frame's stored filename — the pipeline resolves it to a local archive path from `object` + `filename` |
-| `epochs[].object` | string | Frame's normalized object/archive-directory name |
-| `epochs[].obs_time` | string (ISO 8601) | Observation timestamp |
-| `epochs[].ra`, `epochs[].dec` | float | Position the source was detected at on this specific frame |
-| `epochs[].mag` | float or null | Magnitude on this frame, if measured |
-
-**Error responses:**
-
-| Status | When |
-|--------|------|
-| `401` | Invalid or missing `X-API-Key` |
-| `404` | Source not found |
-
----
-
 ## 9. Upload a Source's Finder Chart
 
 Store the finder-chart PNG for a source, fully replacing any previous chart of the **same style**
 for that source — `modules/finder_chart/` always regenerates the whole image from the source's
-current track (section 8) rather than patching an existing file. The request body is the **raw
+current track (section 11) rather than patching an existing file. The request body is the **raw
 PNG bytes** — not JSON, not multipart — since the body is entirely consumed by the image; `style`
 and `frame_count` travel as query parameters instead.
 
@@ -1175,10 +948,10 @@ Raw PNG bytes, `Content-Type: image/png`.
 
 ## 11. Get Position Tracks for Multiple Sources (Batch)
 
-Batch variant of section 8 — returns the position track for **multiple** sources in a single
-request. `modules/finder_chart/` uses this so that a frame with several anomalies fetches
-every one of their tracks in one round trip instead of one `GET /sources/{id}/track` per
-source_id.
+The full chronological position track of one or more sources in a single request: one entry per
+frame a source was detected on, each with the (RA, Dec) it was *actually* detected at on that
+frame (a moving object's position differs epoch to epoch). `modules/finder_chart/` uses this so
+that a frame with several anomalies fetches every one of their tracks in one round trip.
 
 ### Request
 
@@ -1232,7 +1005,13 @@ Accept: application/json
 | Field | Type | Description |
 |-------|------|-------------|
 | `results` | object | Dictionary mapping each requested `source_id` to its list of epochs |
-| `results["<source_id>"]` | array | Same shape as section 8's `epochs` array. `[]` for a source with no observations, an unknown source_id, or a malformed source_id — a batch entry never fails the rest of the call |
+| `results["<source_id>"]` | array | Epochs, oldest first. `[]` for a source with no observations, an unknown source_id, or a malformed source_id — a batch entry never fails the rest of the call |
+| `results["<source_id>"][].frame_id` | string | The frame this epoch was detected on |
+| `results["<source_id>"][].filename` | string | Frame's stored filename — the pipeline resolves it to a local archive path from `object` + `filename` |
+| `results["<source_id>"][].object` | string | Frame's normalized object/archive-directory name |
+| `results["<source_id>"][].obs_time` | string (ISO 8601) | Observation timestamp |
+| `results["<source_id>"][].ra`, `.dec` | float | Position the source was detected at on this frame |
+| `results["<source_id>"][].mag` | float or null | Magnitude on this frame, if measured |
 
 **Error responses:**
 
@@ -1246,7 +1025,7 @@ The single most recent frame of a given object strictly before a given time. Use
 `modules/finder_chart/`'s `"before_after"` chart style: for a source detected on only one frame
 so far, a crop of an earlier frame of the same object at that exact sky position (nothing expected
 there yet) next to a crop of the frame the source was actually detected on. Distinct from
-`GET /frames/covering` (section 5) — that one answers "was this sky position ever imaged", a
+`POST /frames/covering/batch` (section 7) — that one answers "was this sky position ever imaged", a
 spatial query; this one answers "what's the most recent frame of this object", a purely temporal
 one, and doesn't need `ra`/`dec` at all.
 
@@ -1295,7 +1074,7 @@ GET /frames/nearest-before?object=Vesta_A807_FA&before_time=2021-03-14T18%3A05%3
 |-------|------|--------------|
 | `frame` | object or null | `null` if no earlier frame of this object exists (e.g. this is the object's first-ever frame) |
 | `frame.id` | string | Frame ID |
-| `frame.filename` | string | Frame's stored filename — the pipeline resolves it to a local archive path from `frame.object` + `filename`, same as section 8's track epochs |
+| `frame.filename` | string | Frame's stored filename — the pipeline resolves it to a local archive path from `frame.object` + `filename`, same as section 11's track epochs |
 | `frame.object` | string | Echoes the query's `object` parameter |
 | `frame.obs_time` | string (ISO 8601) | Observation timestamp |
 
@@ -1327,7 +1106,7 @@ same flattened field set `POST /frames` accepted (no nested `observation`/`instr
 — or `{"frame": null}`-shaped 404 handling (the pipeline's `get_frame()` returns `None`).
 `GET /frames/{id}/sources` returns `{"frame_id": ..., "data": [...]}`, each entry the frame's own
 measured values for that source (`ra`, `dec`, `mag`, `elongation`, `saturated`, `near_edge`,
-`from_subtraction`, ...) plus its catalog identity (`catalog_name`, `catalog_id`, `catalog_mag`,
+`from_subtraction`, `forced`, ...) plus its catalog identity (`catalog_name`, `catalog_id`, `catalog_mag`,
 `object_type`) and its resolved `source_id`. `pipeline._from_wire_source()` translates one entry
 of this response back into the internal shape `modules/anomaly_detector/` expects — the inverse
 of `_to_wire_source()` (section 2).

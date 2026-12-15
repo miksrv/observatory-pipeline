@@ -1337,6 +1337,7 @@ def _from_wire_source(api_source: dict, frame_filter: str | None = None) -> dict
         # astrometry/_extraction.py's near_edge comment for why it must survive here.
         "near_edge": bool(api_source.get("near_edge")),
         "_from_subtraction": bool(api_source.get("from_subtraction")),
+        "_forced_photometry": bool(api_source.get("forced")),
         "_source_id": api_source.get("source_id"),
         "_filter": frame_filter,
     }

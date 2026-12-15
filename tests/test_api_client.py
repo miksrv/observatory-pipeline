@@ -24,10 +24,8 @@ from api_client import frames as _frames_module
 from api_client import sources as _sources_module
 from api_client import (
     get_frame,
-    get_frames_covering,
     get_nearest_frame_before,
     get_source_tracks_batch,
-    get_sources_near,
     post_anomalies,
     post_frame,
     post_sources,
@@ -324,152 +322,6 @@ class TestPostAnomalies:
             result = await post_anomalies("frame-1", "f.fits", [])
 
         assert result is False
-
-
-# ---------------------------------------------------------------------------
-# Test 4: get_sources_near
-# ---------------------------------------------------------------------------
-
-class TestGetSourcesNear:
-    async def test_get_sources_near_returns_list(self):
-        """Standard {"data": [...]} response must return the inner list."""
-        payload = {"data": [{"ra": 1.0, "dec": 2.0}]}
-        resp = _mock_response(status_code=200, json_data=payload)
-        with _patch_client(get_response=resp):
-            result = await get_sources_near(1.0, 2.0, 5.0, "2024-01-01T00:00:00Z")
-
-        assert result == [{"ra": 1.0, "dec": 2.0}]
-
-    async def test_get_sources_near_bare_list_response(self):
-        """If the API returns a bare list (no 'data' wrapper), it must still work."""
-        payload = [{"ra": 3.0}, {"ra": 4.0}]
-        resp = _mock_response(status_code=200, json_data=payload)
-        with _patch_client(get_response=resp):
-            result = await get_sources_near(3.0, 4.0, 5.0, "2024-01-01T00:00:00Z")
-
-        assert result == [{"ra": 3.0}, {"ra": 4.0}]
-
-    async def test_get_sources_near_returns_empty_on_transport_error(self):
-        """TransportError (after retries exhausted) must return []."""
-        exc = httpx.ConnectError("connection refused")
-        with patch.object(
-            _sources_module,
-            "_get_sources_near_with_retry",
-            AsyncMock(side_effect=exc),
-        ):
-            result = await get_sources_near(1.0, 2.0, 5.0, "2024-01-01T00:00:00Z")
-
-        assert result == []
-
-    async def test_get_sources_near_returns_empty_on_timeout(self):
-        """TimeoutException must return []."""
-        exc = httpx.ReadTimeout("read timeout")
-        with patch.object(
-            _sources_module,
-            "_get_sources_near_with_retry",
-            AsyncMock(side_effect=exc),
-        ):
-            result = await get_sources_near(1.0, 2.0, 5.0, "2024-01-01T00:00:00Z")
-
-        assert result == []
-
-    async def test_get_sources_near_passes_correct_params(self):
-        """Verify the params dict contains all 4 required keys."""
-        resp = _mock_response(status_code=200, json_data={"data": []})
-        with _patch_client(get_response=resp) as mock_client:
-            await get_sources_near(10.5, -20.3, 15.0, "2024-06-01T12:00:00Z")
-
-        _, call_kwargs = mock_client.get.call_args
-        params = call_kwargs["params"]
-        assert params["ra"] == 10.5
-        assert params["dec"] == -20.3
-        assert params["radius_arcsec"] == 15.0
-        assert params["before_time"] == "2024-06-01T12:00:00Z"
-
-    async def test_get_sources_near_returns_empty_when_data_not_list(self):
-        """If 'data' is not a list, must return []."""
-        resp = _mock_response(status_code=200, json_data={"data": {"unexpected": "dict"}})
-        with _patch_client(get_response=resp):
-            result = await get_sources_near(1.0, 2.0, 5.0, "2024-01-01T00:00:00Z")
-
-        assert result == []
-
-    async def test_get_sources_near_uses_correct_endpoint(self):
-        resp = _mock_response(status_code=200, json_data={"data": []})
-        with _patch_client(get_response=resp) as mock_client:
-            await get_sources_near(1.0, 2.0, 5.0, "2024-01-01T00:00:00Z")
-
-        call_args = mock_client.get.call_args
-        assert call_args[0][0] == "/sources/near"
-
-
-# ---------------------------------------------------------------------------
-# Test 5: get_frames_covering
-# ---------------------------------------------------------------------------
-
-class TestGetFramesCovering:
-    async def test_get_frames_covering_returns_list(self):
-        """Standard {"data": [...]} response must return the inner list."""
-        payload = {"data": [{"id": "f1"}, {"id": "f2"}]}
-        resp = _mock_response(status_code=200, json_data=payload)
-        with _patch_client(get_response=resp):
-            result = await get_frames_covering(5.0, 10.0, "2024-01-01T00:00:00Z")
-
-        assert result == [{"id": "f1"}, {"id": "f2"}]
-
-    async def test_get_frames_covering_handles_bare_list_response(self):
-        """Bare list response (no 'data' wrapper) must be returned as-is."""
-        payload = [{"id": "f1"}]
-        resp = _mock_response(status_code=200, json_data=payload)
-        with _patch_client(get_response=resp):
-            result = await get_frames_covering(5.0, 10.0, "2024-01-01T00:00:00Z")
-
-        assert result == [{"id": "f1"}]
-
-    async def test_get_frames_covering_passes_correct_params(self):
-        """Verify the params dict has ra, dec, and before_time (no radius_arcsec)."""
-        resp = _mock_response(status_code=200, json_data={"data": []})
-        with _patch_client(get_response=resp) as mock_client:
-            await get_frames_covering(123.45, -67.89, "2025-03-15T08:00:00Z")
-
-        _, call_kwargs = mock_client.get.call_args
-        params = call_kwargs["params"]
-        assert params["ra"] == 123.45
-        assert params["dec"] == -67.89
-        assert params["before_time"] == "2025-03-15T08:00:00Z"
-        assert "radius_arcsec" not in params
-
-    async def test_get_frames_covering_returns_empty_on_error(self):
-        """Any exception after retries exhausted must return []."""
-        exc = httpx.ConnectError("connection refused")
-        with patch.object(
-            _frames_module,
-            "_get_frames_covering_with_retry",
-            AsyncMock(side_effect=exc),
-        ):
-            result = await get_frames_covering(1.0, 2.0, "2024-01-01T00:00:00Z")
-
-        assert result == []
-
-    async def test_get_frames_covering_uses_correct_endpoint(self):
-        resp = _mock_response(status_code=200, json_data={"data": []})
-        with _patch_client(get_response=resp) as mock_client:
-            await get_frames_covering(1.0, 2.0, "2024-01-01T00:00:00Z")
-
-        call_args = mock_client.get.call_args
-        assert call_args[0][0] == "/frames/covering"
-
-    async def test_get_frames_covering_returns_empty_on_5xx(self):
-        """HTTP 5xx (after retries exhausted via inner mock) must return []."""
-        exc = _make_5xx_status_error()
-        with patch.object(
-            _frames_module,
-            "_get_frames_covering_with_retry",
-            AsyncMock(side_effect=exc),
-        ):
-            result = await get_frames_covering(1.0, 2.0, "2024-01-01T00:00:00Z")
-
-        assert result == []
 
 
 # ---------------------------------------------------------------------------
@@ -845,6 +697,23 @@ class TestNonFiniteWireValues:
         from api_client.sources import _to_wire_source
 
         json.dumps([_to_wire_source({"ra": 1.0, "dec": 2.0, "snr": float("-inf")})], allow_nan=False)
+
+
+class TestForcedFlagOnTheWire:
+    """Forced photometry travels as "forced" (observatory-api 1.9.0 stores it)."""
+
+    def test_forced_source_is_flagged(self):
+        from api_client.sources import _to_wire_source
+
+        wire = _to_wire_source({"ra": 1.0, "dec": 2.0, "_forced_photometry": True})
+
+        assert wire["forced"] is True
+        assert "_forced_photometry" not in wire
+
+    def test_a_detection_carries_no_flag(self):
+        from api_client.sources import _to_wire_source
+
+        assert "forced" not in _to_wire_source({"ra": 1.0, "dec": 2.0})
 
 
 

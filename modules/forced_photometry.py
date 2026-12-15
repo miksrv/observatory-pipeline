@@ -441,9 +441,8 @@ def _build_result(
         "zero_point": zero_point,
         "zero_point_err": zero_point_err,
         "_from_subtraction": False,
-        # Leading underscore — internal-only for v1 (see module docstring on
-        # why this is not yet persisted on the wire); api_client's
-        # _to_wire_source() strips it before POST /frames/{id}/sources.
+        # api_client's _to_wire_source() sends it as "forced" (stored as
+        # source_observations.forced since observatory-api 1.9.0).
         "_forced_photometry": True,
     }
 
