@@ -64,11 +64,16 @@ def _to_wire_source(source: dict) -> dict:
     normal case for anything from astrometry.py, not subtraction.py) travels
     over the wire completely unchanged from before this function existed.
     The API defaults an omitted "from_subtraction" to false itself, so
-    nothing is lost by not sending an explicit false.
+    nothing is lost by not sending an explicit false. "_forced_photometry"
+    (modules/forced_photometry.py) travels the same way, as "forced".
     """
     wire = {k: v for k, v in source.items() if not k.startswith("_")}
     if source.get("_from_subtraction"):
         wire["from_subtraction"] = True
+    # Forced photometry at a catalog position, not a detection: stored as
+    # source_observations.forced (observatory-api 1.9.0), same truthy-only rule.
+    if source.get("_forced_photometry"):
+        wire["forced"] = True
 
     # JSON has no NaN/Infinity: one such value anywhere in the batch makes
     # the whole POST fail to serialize, the frame loses every source, and a

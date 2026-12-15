@@ -600,8 +600,8 @@ predicted pixel. A single-hypothesis test justifies the low `FORCED_PHOTOMETRY_M
   another catalog entry within `FORCED_PHOTOMETRY_BLEND_FWHM` × FWHM; significance below the SNR
   threshold (dropped — the wire has no "upper limit" field); calibrated magnitude off Gaia G by
   more than `FORCED_PHOTOMETRY_MAX_CATALOG_DEVIATION_MAG` (it measured something else).
-- Results look like ordinary catalog-matched sources plus `_forced_photometry=True` (stripped
-  before the wire — not yet persisted). Gated by `FORCED_PHOTOMETRY_ENABLED`; any failure → `[]`.
+- Results look like ordinary catalog-matched sources plus `_forced_photometry=True` (sent as
+  `forced`, stored in `source_observations.forced`). Gated by `FORCED_PHOTOMETRY_ENABLED`; any failure → `[]`.
 
 ### `modules/anomaly_detector/`
 Package split by concern (`types.py`, `_otypes.py`, `_geometry.py`, `_history.py`, `_movement.py`,
@@ -725,8 +725,8 @@ running server-side); `get_sources_near_batch()` sends `HISTORY_BATCH_MAX_POSITI
 request, grouped by declination, one request after another (one request per frame ran the API's
 PHP out of memory).
 
-`_to_wire_source()`: renames `_from_subtraction` → `from_subtraction` (only when truthy), strips
-every other leading-underscore key. **Convention: a leading underscore means "internal, not for
+`_to_wire_source()`: renames `_from_subtraction` → `from_subtraction` and `_forced_photometry` →
+`forced` (only when truthy), strips every other leading-underscore key. **Convention: a leading underscore means "internal, not for
 the wire".** The API is treated as a black box — only endpoint contracts matter.
 
 ---

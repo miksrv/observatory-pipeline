@@ -847,6 +847,23 @@ class TestNonFiniteWireValues:
         json.dumps([_to_wire_source({"ra": 1.0, "dec": 2.0, "snr": float("-inf")})], allow_nan=False)
 
 
+class TestForcedFlagOnTheWire:
+    """Forced photometry travels as "forced" (observatory-api 1.9.0 stores it)."""
+
+    def test_forced_source_is_flagged(self):
+        from api_client.sources import _to_wire_source
+
+        wire = _to_wire_source({"ra": 1.0, "dec": 2.0, "_forced_photometry": True})
+
+        assert wire["forced"] is True
+        assert "_forced_photometry" not in wire
+
+    def test_a_detection_carries_no_flag(self):
+        from api_client.sources import _to_wire_source
+
+        assert "forced" not in _to_wire_source({"ra": 1.0, "dec": 2.0})
+
+
 
 class TestGetSourcesNearBatch:
     async def test_payload_unchanged_without_the_flag(self):

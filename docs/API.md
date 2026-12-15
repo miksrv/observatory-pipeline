@@ -459,6 +459,7 @@ Accept: application/json
 | `sources[].saturated` | bool | no | Default `false`. Mirrors `modules/astrometry/_extraction.py`'s `saturated` flag on the source dict — persisted so a later, decoupled `DETECT_ANOMALIES` task can reconstruct `anomaly_detector.py`'s saturated-suppression rule purely from stored data (see section 14 below) |
 | `sources[].near_edge` | bool | no | Default `false`. Mirrors `modules/astrometry/_extraction.py`'s (and `modules/subtraction.py`'s) `near_edge` flag — pixel position within `EDGE_MARGIN_FRAC` of any frame edge, where coma inflates a star's measured elongation for purely optical reasons. Persisted for the same reason as `saturated`: a decoupled `DETECT_ANOMALIES` re-run reconstructs `anomaly_detector.py`'s edge-aware `SPACE_DEBRIS` threshold purely from stored data (see section 14 below) |
 | `sources[].from_subtraction` | bool | no | Default `false`. Wire name for `modules/subtraction.py`'s internal `_from_subtraction` flag — `api_client.post_sources()` renames it and strips every other leading-underscore key before sending (see `api_client/sources.py`'s `_to_wire_source()`) |
+| `sources[].forced` | bool | no | Default `false`. Wire name for `modules/forced_photometry.py`'s `_forced_photometry` flag: the row is forced photometry at a catalog position, not a detection. Stored as `source_observations.forced` (requires observatory-api 1.9.0; an older API ignores it) |
 
 ### Response
 
@@ -1327,7 +1328,7 @@ same flattened field set `POST /frames` accepted (no nested `observation`/`instr
 — or `{"frame": null}`-shaped 404 handling (the pipeline's `get_frame()` returns `None`).
 `GET /frames/{id}/sources` returns `{"frame_id": ..., "data": [...]}`, each entry the frame's own
 measured values for that source (`ra`, `dec`, `mag`, `elongation`, `saturated`, `near_edge`,
-`from_subtraction`, ...) plus its catalog identity (`catalog_name`, `catalog_id`, `catalog_mag`,
+`from_subtraction`, `forced`, ...) plus its catalog identity (`catalog_name`, `catalog_id`, `catalog_mag`,
 `object_type`) and its resolved `source_id`. `pipeline._from_wire_source()` translates one entry
 of this response back into the internal shape `modules/anomaly_detector/` expects — the inverse
 of `_to_wire_source()` (section 2).
