@@ -311,7 +311,7 @@ are in the code; `OBJECT` drives the archive subdirectory. Non-obvious resolutio
 ### `modules/normalizer.py`
 Normalizes object names (`M 51`→`M51`, `Sh2 101`→`SH2-101`, `Abell 39`/`A39`→`Abell39` — bare
 `A<n>` only when n ≤ 2712, so `A807 FA` stays a minor-planet designation), filters (`Luminance`→`L`,
-`OSC`/`RGB`/`Color`→`OSC`, `H-Alpha`→`Ha`, `O`/`S`→`OIII`/`SII`, `L-eNhance`→`LeNhance`, Johnson/SDSS passed through, …)
+`OSC`/`RGB`/`Color`→`OSC`, `H-Alpha`/`H`→`Ha`, `O`/`S`→`OIII`/`SII`, `L-eNhance`→`LeNhance`, Johnson/SDSS passed through, …)
 and frame types (`Light`/`Dark`/`Flat`/`Bias`). Full mapping tables are in the code.
 `is_narrowband()` uses `config.NARROWBAND_FILTERS`.
 
