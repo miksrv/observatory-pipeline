@@ -271,6 +271,10 @@ FILTER_MAP = {
 
     # Hydrogen-alpha
     "ha": "Ha",
+    # A bare "H" is a filter-wheel slot name (ASI6200MM 2023-2024 nebula frames:
+    # `FILTER = 'H'` beside 'Ha'/'OIII'/'SII'). The near-IR H band (1.6 µm) is
+    # out of a silicon sensor's range, so it cannot mean that here.
+    "h": "Ha",
     "h-alpha": "Ha",
     "halpha": "Ha",
     "hydrogen-alpha": "Ha",

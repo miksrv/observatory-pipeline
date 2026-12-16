@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.1
+
+### Patch Changes
+
+- Filters: a bare `H` (a filter-wheel slot name) is read as `Ha`, so such frames are narrowband (no calibration, Ha history and references) and archived under `Ha`. Frames already registered as `H` keep that name: delete them (DELETE_FRAME) and ingest them again to rename them
+
 ## 1.9.0
 
 ### Minor Changes

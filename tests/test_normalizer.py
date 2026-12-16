@@ -101,6 +101,8 @@ class TestNormalizeFilterName:
         assert normalizer.normalize_filter_name("H-Alpha")[0] == "Ha"
         assert normalizer.normalize_filter_name("Halpha")[0] == "Ha"
         assert normalizer.normalize_filter_name("Hydrogen-Alpha")[0] == "Ha"
+        assert normalizer.normalize_filter_name("H")[0] == "Ha"
+        assert normalizer.is_narrowband("H")
         
         # OIII
         assert normalizer.normalize_filter_name("OIII")[0] == "OIII"
