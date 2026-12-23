@@ -46,6 +46,23 @@ def _log_astap_solve_report(wcs_hdr, fits_filename: str) -> None:
         pass  # diagnostic only — never let it affect the solve
 
 
+def sip_displacement_frac(wcs: WCS, naxis1: int, naxis2: int) -> float:
+    """
+    Largest shift the WCS's SIP terms apply to any pixel of the frame, as a
+    fraction of the frame diagonal (sampled on a 9x9 grid); 0.0 without SIP.
+    """
+    sip = wcs.sip
+    if sip is None or sip.a is None or sip.b is None:
+        return 0.0
+    x, y = np.meshgrid(np.linspace(1, naxis1, 9), np.linspace(1, naxis2, 9))
+    u, v = x - sip.crpix[0], y - sip.crpix[1]
+    shift = np.hypot(
+        np.polynomial.polynomial.polyval2d(u, v, sip.a),
+        np.polynomial.polynomial.polyval2d(u, v, sip.b),
+    )
+    return float(shift.max() / math.hypot(naxis1, naxis2))
+
+
 def _is_plausible_wcs(wcs: WCS, naxis1: int, naxis2: int, fits_filename: str) -> bool:
     """
     Whether a solved WCS describes a physically possible image of the sky.
@@ -72,6 +89,9 @@ def _is_plausible_wcs(wcs: WCS, naxis1: int, naxis2: int, fits_filename: str) ->
       star field;
     * the transform is non-degenerate, i.e. the CD matrix has a non-zero
       determinant (a collapsed axis maps the whole frame onto a line);
+    * the SIP terms move no pixel by more than
+      ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC of the frame diagonal (a bad fit
+      put 500 of an M33 frame's 800 sources off their stars);
     * a pixel-to-world round trip at the frame centre returns finite,
       on-sphere coordinates.
 
@@ -110,6 +130,16 @@ def _is_plausible_wcs(wcs: WCS, naxis1: int, naxis2: int, fits_filename: str) ->
                 "Implausible WCS for %s: the transform is degenerate "
                 "(CD determinant %s) — the whole frame maps onto a line",
                 fits_filename, determinant,
+            )
+            return False
+
+        sip_frac = sip_displacement_frac(wcs, naxis1, naxis2)
+        if not sip_frac <= config.ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC:
+            logger.error(
+                "Implausible WCS for %s: its SIP terms move pixels by up to %.1f%% of the "
+                "frame diagonal (limit %.1f%%) — treating the solve as failed",
+                fits_filename, sip_frac * 100.0,
+                config.ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC * 100.0,
             )
             return False
 

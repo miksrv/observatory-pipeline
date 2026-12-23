@@ -21,6 +21,8 @@ from astropy.wcs import WCS
 
 import config
 
+from ._wcs import sip_displacement_frac
+
 logger = logging.getLogger(__name__)
 
 # Every card that describes a world coordinate system — linear part, SIP
@@ -35,8 +37,8 @@ _WCS_CARD_RE = re.compile(
 )
 
 # Extra arguments of the full-resolution retry (config.ASTAP_RETRY_FULL_RESOLUTION):
-# no downsampling, and up to 1000 stars instead of astap's default 500.
-_FULL_RESOLUTION_ARGS: tuple[str, ...] = ("-z", "1", "-s", "1000")
+# no downsampling.
+_FULL_RESOLUTION_ARGS: tuple[str, ...] = ("-z", "1")
 
 # Header cards astap reads its position hint from when no WCS is present.
 _RA_HINT_KEYS = ("RA", "OBJCTRA")
@@ -141,6 +143,32 @@ def _wcs_free_copy(fits_path: str, tmp_dir: str) -> tuple[str, float | None]:
     return copy_path, (None if has_scale else fov_deg)
 
 
+def _is_overdistorted(fits_path: str, output_base: str | None) -> bool:
+    """
+    Whether the ``.wcs`` file astap has just written claims more SIP distortion
+    than config.ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC.
+
+    False when the file cannot be read: ``_read_wcs()`` handles that case.
+    """
+    try:
+        header = fits.getheader(fits_path)
+        with fits.open((output_base or os.path.splitext(fits_path)[0]) + ".wcs") as hdul:
+            wcs = WCS(hdul[0].header)
+        frac = sip_displacement_frac(wcs, int(header["NAXIS1"]), int(header["NAXIS2"]))
+    except Exception as exc:
+        logger.debug("Could not check the SIP terms astap wrote for %s: %s", fits_path, exc)
+        return False
+    if frac <= config.ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC:
+        return False
+    logger.warning(
+        "astap's distortion fit for %s moves pixels by up to %.1f%% of the frame diagonal "
+        "(limit %.1f%%) — not a real optical distortion",
+        os.path.basename(fits_path), frac * 100.0,
+        config.ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC * 100.0,
+    )
+    return True
+
+
 async def _run_astap(fits_path: str, output_base: str | None) -> bool:
     """
     Run astap plate solver against fits_path via xvfb-run.
@@ -155,7 +183,7 @@ async def _run_astap(fits_path: str, output_base: str | None) -> bool:
     ``-fov``/``-r 10`` when ``config.ASTAP_FOV_HINT`` is set) — cheap, and
     correct whenever the header's own RA/Dec estimate is roughly accurate.
     If that attempt runs cleanly but finds no match at all ("No solution
-    found"), first repeats it at full resolution with more stars
+    found"), first repeats it at full resolution
     (``_FULL_RESOLUTION_ARGS``, gated by ``config.ASTAP_RETRY_FULL_RESOLUTION``),
     then retries once with a wide, effectively-blind search radius
     (``config.ASTAP_WIDE_SEARCH_RADIUS_DEG``) before giving up — gated by
@@ -167,6 +195,10 @@ async def _run_astap(fits_path: str, output_base: str | None) -> bool:
     "Solution found... Mount Δα=1.3d, Δδ=-10.1d"). Any other failure
     (timeout, missing binary, permission error, non-solution-related
     subprocess error) is NOT retried — a wider radius wouldn't fix those.
+
+    A narrow solve with an implausible distortion fit (``_is_overdistorted()``)
+    also gets the full-resolution attempt, which fits it from other stars, but
+    never the wide search: the pointing was right.
 
     Async because the astap subprocess runs off the event loop — see
     ``_run_astap_attempt()``.
@@ -190,12 +222,14 @@ async def _run_astap(fits_path: str, output_base: str | None) -> bool:
             input_path, output_base, wide_radius_deg=None, fov_hint_deg=fov_hint_deg,
         )
         if outcome == "solved":
-            return True
+            if not await asyncio.to_thread(_is_overdistorted, fits_path, output_base):
+                return True
+            outcome = "overdistorted"
 
-        if outcome == "no_solution" and config.ASTAP_RETRY_FULL_RESOLUTION:
+        if outcome in ("no_solution", "overdistorted") and config.ASTAP_RETRY_FULL_RESOLUTION:
             logger.info(
-                "astap found no solution for %s — retrying the narrow search at full "
-                "resolution with more stars (%s)",
+                "astap found no usable solution for %s — retrying the narrow search at full "
+                "resolution (%s)",
                 fits_path, " ".join(_FULL_RESOLUTION_ARGS),
             )
             retry = await _run_astap_attempt(
@@ -203,6 +237,7 @@ async def _run_astap(fits_path: str, output_base: str | None) -> bool:
                 fov_hint_deg=fov_hint_deg, extra_args=_FULL_RESOLUTION_ARGS,
             )
             if retry == "solved":
+                # Still overdistorted: _read_wcs() rejects it.
                 return True
             # `outcome` stays "no_solution": a full-resolution pass that timed
             # out on a big sensor must not cost a mis-pointed frame its wide search.
@@ -312,6 +347,9 @@ async def _run_astap_attempt(
 
     if fov_hint_deg is not None and config.ASTAP_FOV_HINT <= 0:
         cmd.extend(["-fov", f"{fov_hint_deg:.4f}"])
+
+    if config.ASTAP_MAX_STARS > 0:
+        cmd.extend(["-s", str(config.ASTAP_MAX_STARS)])
 
     cmd.extend(extra_args)
 

@@ -404,6 +404,9 @@ Package: `_astap.py` (runs astap), `_wcs.py` (read/validate WCS), `_frame_geomet
   Gaia in the outer third of a 2° frame (no catalog match → UNKNOWN/MOVING_UNKNOWN); with SIP
   ≤ 1.4". Every consumer uses `all_pix2world`/`pixel_to_world`, which apply it; the archived
   header keeps it (`to_header(relax=True)`, stale SIP cards stripped first).
+- **`-s 1000`** (`ASTAP_MAX_STARS`): with astap's default 500 stars the SIP fit of a crowded wide
+  field came out missing or wildly wrong. Full resolution for every frame is not the answer: it
+  solves sparse OSC fields worse.
 - The fresh `.wcs` side file is **preferred over any WCS already in the header** — capture
   software writes mount-pointing WCS that looks valid but can be arcminutes off. Header WCS is only
   a fallback.
@@ -411,11 +414,13 @@ Package: `_astap.py` (runs astap), `_wcs.py` (read/validate WCS), `_frame_geomet
   WCS/SIP card removed and the first ingest's hints: RA/DEC and FOCALLEN/XPIXSZ (derived from that
   WCS only when missing). Seeded with its own earlier solve's exact scale — as a header WCS or as
   `-fov` — astap sometimes converged on a distortion fit 1000× too large (every re-ANALYZE).
-- **Retries** on "no solution": the same narrow search at full resolution with more stars
-  (`-z 1 -s 1000`, `ASTAP_RETRY_FULL_RESOLUTION` — astap's auto downsampling merges crowded fields
+- **Retries** on "no solution": the same narrow search at full resolution
+  (`-z 1`, `ASTAP_RETRY_FULL_RESOLUTION` — astap's auto downsampling merges crowded fields
   like M3), then the wide blind search (`ASTAP_RETRY_WIDE_SEARCH`). A timeout/crash is never retried.
 - `_is_plausible_wcs()` checks the solve (sky-valid reference, scale within
-  `ASTROMETRY_PIXEL_SCALE_MIN/MAX_ARCSEC`, non-degenerate CD, finite round trip); failure →
+  `ASTROMETRY_PIXEL_SCALE_MIN/MAX_ARCSEC`, non-degenerate CD, SIP shift within
+  `ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC` — above it the full-resolution retry runs first — finite
+  round trip); failure →
   `solve()` returns `{}`. A confidently wrong WCS is worse than none (risk concentrates in the
   `ASTAP_RETRY_WIDE_SEARCH` blind retry).
 - **Streak pre-pass** (`config.STREAK_*`): a coarse, low-threshold, non-deblended pass masks

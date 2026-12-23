@@ -1158,7 +1158,7 @@ class TestAstapFullResolutionRetry:
 
         assert run_mock.call_count == 2  # narrow, then full resolution; no wide search
         retry = run_mock.call_args_list[1].args[0]
-        assert retry[-4:] == ["-z", "1", "-s", "1000"]
+        assert retry[-2:] == ["-z", "1"]
         assert retry[retry.index("-r") + 1] == "0"  # still the narrow search window
         assert run_mock.call_args_list[1].kwargs["timeout"] == 42.0
 
@@ -1252,6 +1252,113 @@ class TestSepFailure:
 # ---------------------------------------------------------------------------
 # Test 6 — Invalid WCS
 # ---------------------------------------------------------------------------
+
+class TestDistortionGuard:
+    """
+    astap sometimes returns a SIP fit that is orders of magnitude too large
+    (M33 R 2020-08-25T22-01-01: 5% of the frame diagonal, 500 of 800 sources
+    off their stars).
+    """
+
+    _NX, _NY = 4000, 3000  # diagonal 5000 px
+
+    def _header(self, corner_shift_px: float):
+        """A TAN-SIP header whose A_2_0 term moves the left/right edges by corner_shift_px."""
+        from astropy.io import fits as afits
+        h = afits.Header()
+        h["NAXIS"] = 0
+        h["CTYPE1"], h["CTYPE2"] = "RA---TAN-SIP", "DEC--TAN-SIP"
+        h["CRVAL1"], h["CRVAL2"] = 23.5, 30.6
+        h["CRPIX1"], h["CRPIX2"] = self._NX / 2, self._NY / 2
+        h["CD1_1"], h["CD1_2"], h["CD2_1"], h["CD2_2"] = -2e-4, 0.0, 0.0, 2e-4
+        h["A_ORDER"], h["B_ORDER"] = 2, 2
+        h["A_2_0"] = corner_shift_px / (self._NX / 2) ** 2
+        h["B_0_2"] = 0.0
+        return h
+
+    def _frame(self, tmp_path):
+        from astropy.io import fits as afits
+        path = tmp_path / "frame.fits"
+        afits.PrimaryHDU(data=np.zeros((self._NY, self._NX), dtype=np.uint8)).writeto(path)
+        return str(path)
+
+    def _astap(self, shift_first, shift_full_resolution):
+        """A fake astap writing a .wcs with the given distortion; None = no solution."""
+        from astropy.io import fits as afits
+
+        def _run(cmd, **kwargs):
+            shift = shift_full_resolution if "-z" in cmd else shift_first
+            if shift is None:
+                return MagicMock(returncode=1, stdout="No solution found", stderr="")
+            frame = cmd[cmd.index("-f") + 1]
+            afits.PrimaryHDU(header=self._header(shift)).writeto(
+                os.path.splitext(frame)[0] + ".wcs", overwrite=True)
+            return MagicMock(returncode=0, stdout="Solution found", stderr="")
+
+        return MagicMock(side_effect=_run)
+
+    @pytest.fixture(autouse=True)
+    def _settings(self, monkeypatch):
+        monkeypatch.setattr(config, "ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC", 0.03)
+        monkeypatch.setattr(config, "ASTAP_RETRY_FULL_RESOLUTION", True)
+        monkeypatch.setattr(config, "ASTAP_RETRY_WIDE_SEARCH", True)
+
+    @pytest.mark.parametrize("shift", [0.0, 50.0, 250.0])
+    def test_displacement_is_measured_against_the_diagonal(self, shift):
+        from astropy.wcs import WCS
+        from modules.astrometry._wcs import sip_displacement_frac
+        frac = sip_displacement_frac(WCS(self._header(shift)), self._NX, self._NY)
+        assert frac == pytest.approx(shift / 5000.0, rel=2e-3)
+
+    def test_a_linear_wcs_has_no_displacement(self):
+        from astropy.wcs import WCS
+        from modules.astrometry._wcs import sip_displacement_frac
+        assert sip_displacement_frac(WCS(naxis=2), self._NX, self._NY) == 0.0
+
+    async def test_a_real_distortion_is_accepted_at_once(self, tmp_path):
+        run_mock = self._astap(50.0, 50.0)
+        with patch("modules.astrometry.subprocess.run", run_mock):
+            assert await _run_astap(self._frame(tmp_path), None) is True
+        assert run_mock.call_count == 1
+
+    async def test_a_wild_fit_is_replaced_by_the_full_resolution_solve(self, tmp_path):
+        from modules.astrometry._wcs import _read_wcs
+        frame = self._frame(tmp_path)
+        run_mock = self._astap(250.0, 50.0)
+        with patch("modules.astrometry.subprocess.run", run_mock):
+            assert await _run_astap(frame, None) is True
+        assert run_mock.call_count == 2
+        wcs, _, _ = _read_wcs(frame, None)
+        assert wcs.sip.a[2, 0] == pytest.approx(50.0 / 2000.0 ** 2)
+
+    async def test_a_fit_that_stays_wild_is_rejected(self, tmp_path):
+        from modules.astrometry._wcs import _read_wcs
+        frame = self._frame(tmp_path)
+        with patch("modules.astrometry.subprocess.run", self._astap(250.0, 250.0)):
+            assert await _run_astap(frame, None) is True
+        assert _read_wcs(frame, None) is None
+
+    async def test_no_wide_search_after_a_wild_fit(self, tmp_path):
+        # The narrow window found the field; the first solve must not be used either.
+        run_mock = self._astap(250.0, None)
+        with patch("modules.astrometry.subprocess.run", run_mock):
+            assert await _run_astap(self._frame(tmp_path), None) is False
+        assert run_mock.call_count == 2
+
+
+class TestAstapMaxStars:
+    @pytest.mark.parametrize("stars", [1000, 0])
+    async def test_star_count_is_passed_unless_zero(self, monkeypatch, stars):
+        monkeypatch.setattr(config, "ASTAP_MAX_STARS", stars)
+        run_mock = MagicMock(return_value=MagicMock(returncode=0, stdout="Solution found", stderr=""))
+        with patch("modules.astrometry.subprocess.run", run_mock):
+            await _run_astap_attempt(_FITS_PATH, None, wide_radius_deg=None)
+        cmd = run_mock.call_args.args[0]
+        if stars:
+            assert cmd[cmd.index("-s") + 1] == "1000"
+        else:
+            assert "-s" not in cmd
+
 
 class TestInvalidWcs:
     async def test_invalid_wcs_returns_empty(self):

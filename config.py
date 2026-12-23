@@ -54,8 +54,14 @@ ASTAP_FOV_HINT: float = float(_get("ASTAP_FOV_HINT", "0"))
 # while the SIP solve kept them within 1.4". Harmless on a narrow field,
 # where the coefficients come out near zero.
 ASTAP_SIP_ENABLED: bool = _get("ASTAP_SIP_ENABLED", "true").strip().lower() in ("true", "1", "yes")
+# Stars astap uses per solve (`-s`; its own default is 500). On a crowded wide
+# field 500 are too few to pin down the distortion: astap then returned either
+# no SIP terms at all (stars up to 80" off in the corners) or wildly wrong ones
+# (up to 230"). December 2026, one frame of each of 100 objects against Gaia:
+# 1000 was never worse than 500, no slower, and repaired nearly every bad solve.
+ASTAP_MAX_STARS: int = int(_get("ASTAP_MAX_STARS", "1000"))
 # When the first attempt finds no match, try the same narrow search once more
-# at full resolution with more stars (`-z 1 -s 1000`) before the wide retry
+# at full resolution (`-z 1`) before the wide retry
 # below. astap's automatic downsampling (×2 or ×3) merges the stars of a
 # crowded field: in December 2026 this solved 23 of the 53 frames astap had
 # given up on (globular cluster M3, narrowband NGC281, faint ASI585MC frames),
@@ -280,6 +286,11 @@ SATURATED_HALO_RADIUS_FWHM: float = float(_get("SATURATED_HALO_RADIUS_FWHM", "2.
 # instrument rather than switching the check off.
 ASTROMETRY_PIXEL_SCALE_MIN_ARCSEC: float = float(_get("ASTROMETRY_PIXEL_SCALE_MIN_ARCSEC", "0.05"))
 ASTROMETRY_PIXEL_SCALE_MAX_ARCSEC: float = float(_get("ASTROMETRY_PIXEL_SCALE_MAX_ARCSEC", "60.0"))
+# Largest SIP distortion a solve may claim anywhere on the frame, as a fraction
+# of the frame diagonal. A solve above it is repeated at full resolution and
+# rejected if that does not help. Real telescope fields stay around 1% (2° wide)
+# or below; astap's bad fits were 4.9-6.7%. Raise it for a very wide lens.
+ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC: float = float(_get("ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC", "0.03"))
 
 # ---------------------------------------------------------------------------
 # Recovering a lost science payload

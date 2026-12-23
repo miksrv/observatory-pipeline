@@ -525,13 +525,15 @@ All settings are loaded from environment variables via `config.py`. Here is the 
 | `ASTAP_CATALOGS` | `/astap/catalogs` | No | Path to ASTAP star catalog directory |
 | `ASTAP_FOV_HINT` | `0` | No | Field-of-view hint in degrees for faster plate solving. Set to 0 for auto-detection from FITS headers. Providing your telescope's approximate FOV (e.g., `1.5`) significantly speeds up plate solving. |
 | `ASTAP_TIMEOUT_SEC` | `60` | No | Wall-clock limit for one ordinary (narrow-search) astap invocation. The subprocess is killed and the solve reported as failed past this. |
-| `ASTAP_RETRY_FULL_RESOLUTION` | `true` | No | When astap finds no solution, try the same narrow search once more without downsampling and with more stars (`-z 1 -s 1000`) before the wide search. Solves crowded fields (globular clusters) that astap's own downsampling merges; 2-4 s on a frame that failed. |
+| `ASTAP_MAX_STARS` | `1000` | No | Stars astap uses per solve (`-s`). Fewer make its distortion fit unreliable on crowded wide fields. 0 = astap's own default (500). |
+| `ASTAP_RETRY_FULL_RESOLUTION` | `true` | No | When astap finds no solution (or a wildly distorted one), try the same narrow search once more without downsampling (`-z 1`) before the wide search. Solves crowded fields (globular clusters) that astap's own downsampling merges; 2-4 s on a frame that failed. |
 | `ASTAP_RETRY_WIDE_SEARCH` | `true` | No | Retry a failed narrow solve with a blind wide search instead of giving up. Costs a much longer solve on frames that were never going to solve, so turn it off if throughput matters more than recovering badly-pointed frames. |
 | `ASTAP_WIDE_SEARCH_RADIUS_DEG` | `30` | No | Search radius in degrees for that wide retry. |
 | `ASTAP_WIDE_SEARCH_TIMEOUT_SEC` | `240` | No | Wall-clock limit for the wide retry, separate from `ASTAP_TIMEOUT_SEC` because a blind search legitimately takes far longer. |
 | **Astrometry — Solve Validation** |
 | `ASTROMETRY_PIXEL_SCALE_MIN_ARCSEC` | `0.05` | No | Lower bound of the plate scale a solved WCS must imply to be accepted. The WCS is authoritative for every downstream position, and nothing further down has anything to compare it against, so an implausible solve (most likely a false star-pattern match from the wide retry) is rejected outright rather than becoming a systematic frame-wide position error. |
 | `ASTROMETRY_PIXEL_SCALE_MAX_ARCSEC` | `60.0` | No | Upper bound of the same check. Widen both if your setup's real plate scale sits outside this range. |
+| `ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC` | `0.03` | No | Largest distortion (SIP) shift a solve may claim, as a fraction of the frame diagonal. Above it the solve is repeated at full resolution, then rejected. Raise it for a very wide lens. |
 | **Quality Control** |
 | `QC_FWHM_MAX_ARCSEC` | `8.0` | No | Maximum acceptable median FWHM in arcseconds. Frames exceeding this are rejected as `BLUR`. |
 | `QC_ELONGATION_MAX` | `2.0` | No | Maximum acceptable PSF elongation ratio (major/minor axis). Values >2.0 indicate star trailing due to tracking issues. |
