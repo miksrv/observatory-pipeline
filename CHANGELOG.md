@@ -4,7 +4,7 @@
 
 ### Patch Changes
 
-- Astrometry: astap solves with up to 1000 stars instead of 500 (`ASTAP_MAX_STARS`). On crowded wide fields 500 gave no distortion terms or wrong ones, leaving stars up to 230" off and thousands of false uncatalogued sources per frame (NGC6992, NGC6888, one M33 frame). Re-ANALYZE such frames
+- Astrometry: every solve is checked against Gaia. When too few detections land on a Gaia star (`ASTROMETRY_GAIA_CHECK_MIN_SHARE`), astap solves the frame again with other options and the best fit is used (at least `ASTROMETRY_GAIA_CHECK_MIN_GAIN` better). Wrong or missing distortion terms left stars up to 230" off and gave thousands of false uncatalogued sources per frame (NGC6992, NGC6888, one M33 frame). Re-ANALYZE such frames
 - Astrometry: a solve whose distortion terms move pixels by more than `ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC` (3%) of the frame diagonal is repeated at full resolution, and rejected if that does not help
 
 ## 1.9.1

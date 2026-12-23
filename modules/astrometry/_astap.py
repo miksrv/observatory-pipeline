@@ -37,8 +37,10 @@ _WCS_CARD_RE = re.compile(
 )
 
 # Extra arguments of the full-resolution retry (config.ASTAP_RETRY_FULL_RESOLUTION):
-# no downsampling.
-_FULL_RESOLUTION_ARGS: tuple[str, ...] = ("-z", "1")
+# no downsampling, and up to 1000 stars instead of astap's default 500.
+_FULL_RESOLUTION_ARGS: tuple[str, ...] = ("-z", "1", "-s", "1000")
+# Option sets _gaia_check.py tries when the first solve does not fit Gaia.
+ALTERNATIVE_ARGS: tuple[tuple[str, ...], ...] = (("-s", "1000"), _FULL_RESOLUTION_ARGS)
 
 # Header cards astap reads its position hint from when no WCS is present.
 _RA_HINT_KEYS = ("RA", "OBJCTRA")
@@ -183,7 +185,7 @@ async def _run_astap(fits_path: str, output_base: str | None) -> bool:
     ``-fov``/``-r 10`` when ``config.ASTAP_FOV_HINT`` is set) — cheap, and
     correct whenever the header's own RA/Dec estimate is roughly accurate.
     If that attempt runs cleanly but finds no match at all ("No solution
-    found"), first repeats it at full resolution
+    found"), first repeats it at full resolution with more stars
     (``_FULL_RESOLUTION_ARGS``, gated by ``config.ASTAP_RETRY_FULL_RESOLUTION``),
     then retries once with a wide, effectively-blind search radius
     (``config.ASTAP_WIDE_SEARCH_RADIUS_DEG``) before giving up — gated by
@@ -229,7 +231,7 @@ async def _run_astap(fits_path: str, output_base: str | None) -> bool:
         if outcome in ("no_solution", "overdistorted") and config.ASTAP_RETRY_FULL_RESOLUTION:
             logger.info(
                 "astap found no usable solution for %s — retrying the narrow search at full "
-                "resolution (%s)",
+                "resolution with more stars (%s)",
                 fits_path, " ".join(_FULL_RESOLUTION_ARGS),
             )
             retry = await _run_astap_attempt(
@@ -257,6 +259,25 @@ async def _run_astap(fits_path: str, output_base: str | None) -> bool:
             return outcome == "solved"
 
         return False
+
+
+async def run_alternative(
+    fits_path: str, output_base: str, ra_deg: float, dec_deg: float, extra_args: tuple[str, ...],
+) -> bool:
+    """
+    Solve an already solved frame once more with ``extra_args``, searching
+    around the centre the first solve found (the mount position may be wrong).
+    The side files go to ``output_base``. True when astap found a solution.
+    """
+    with tempfile.TemporaryDirectory(prefix="astap-input-") as tmp_dir:
+        input_path, fov_hint_deg = await asyncio.to_thread(_wcs_free_copy, fits_path, tmp_dir)
+        # astap takes RA in hours and the distance from the south pole.
+        position = ("-ra", f"{ra_deg / 15.0:.6f}", "-spd", f"{dec_deg + 90.0:.6f}")
+        outcome = await _run_astap_attempt(
+            input_path, output_base, wide_radius_deg=None,
+            fov_hint_deg=fov_hint_deg, extra_args=position + extra_args,
+        )
+    return outcome == "solved"
 
 
 async def _run_astap_attempt(
@@ -347,9 +368,6 @@ async def _run_astap_attempt(
 
     if fov_hint_deg is not None and config.ASTAP_FOV_HINT <= 0:
         cmd.extend(["-fov", f"{fov_hint_deg:.4f}"])
-
-    if config.ASTAP_MAX_STARS > 0:
-        cmd.extend(["-s", str(config.ASTAP_MAX_STARS)])
 
     cmd.extend(extra_args)
 

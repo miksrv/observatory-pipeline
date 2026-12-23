@@ -526,6 +526,7 @@ async def analyze_frame(
                 fits_path,
                 psf_fwhm_arcsec=psf_fwhm_arcsec,
                 psf_fwhm_px=psf_fwhm_px,
+                gaia_lookup=getattr(catalog_matcher, "get_gaia_stars", None),
             )
             logger.info(
                 "Astrometry: ra=%.4f dec=%.4f sources=%d",

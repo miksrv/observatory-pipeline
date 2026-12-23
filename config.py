@@ -54,14 +54,8 @@ ASTAP_FOV_HINT: float = float(_get("ASTAP_FOV_HINT", "0"))
 # while the SIP solve kept them within 1.4". Harmless on a narrow field,
 # where the coefficients come out near zero.
 ASTAP_SIP_ENABLED: bool = _get("ASTAP_SIP_ENABLED", "true").strip().lower() in ("true", "1", "yes")
-# Stars astap uses per solve (`-s`; its own default is 500). On a crowded wide
-# field 500 are too few to pin down the distortion: astap then returned either
-# no SIP terms at all (stars up to 80" off in the corners) or wildly wrong ones
-# (up to 230"). December 2026, one frame of each of 100 objects against Gaia:
-# 1000 was never worse than 500, no slower, and repaired nearly every bad solve.
-ASTAP_MAX_STARS: int = int(_get("ASTAP_MAX_STARS", "1000"))
 # When the first attempt finds no match, try the same narrow search once more
-# at full resolution (`-z 1`) before the wide retry
+# at full resolution with more stars (`-z 1 -s 1000`) before the wide retry
 # below. astap's automatic downsampling (×2 or ×3) merges the stars of a
 # crowded field: in December 2026 this solved 23 of the 53 frames astap had
 # given up on (globular cluster M3, narrowband NGC281, faint ASI585MC frames),
@@ -291,6 +285,12 @@ ASTROMETRY_PIXEL_SCALE_MAX_ARCSEC: float = float(_get("ASTROMETRY_PIXEL_SCALE_MA
 # rejected if that does not help. Real telescope fields stay around 1% (2° wide)
 # or below; astap's bad fits were 4.9-6.7%. Raise it for a very wide lens.
 ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC: float = float(_get("ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC", "0.03"))
+# Check every solve against Gaia: when fewer than this share of the frame's
+# bright detections land on a Gaia star, astap solves the frame again with other
+# options (~2 s each) and the solve that fits Gaia best is used, if it gains at
+# least MIN_GAIN. See modules/astrometry/_gaia_check.py. MIN_SHARE 0 = off.
+ASTROMETRY_GAIA_CHECK_MIN_SHARE: float = float(_get("ASTROMETRY_GAIA_CHECK_MIN_SHARE", "0.97"))
+ASTROMETRY_GAIA_CHECK_MIN_GAIN: float = float(_get("ASTROMETRY_GAIA_CHECK_MIN_GAIN", "0.02"))
 
 # ---------------------------------------------------------------------------
 # Recovering a lost science payload
@@ -1173,6 +1173,8 @@ _OVERRIDABLE: dict[str, type] = {
     "ASTROMETRY_PIXEL_SCALE_MIN_ARCSEC": float,
     "ASTROMETRY_PIXEL_SCALE_MAX_ARCSEC": float,
     "ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC": float,
+    "ASTROMETRY_GAIA_CHECK_MIN_SHARE": float,
+    "ASTROMETRY_GAIA_CHECK_MIN_GAIN": float,
     "API_RECOVERY_MAX_ATTEMPTS": int,
     "API_OUTAGE_RETRY_SEC": float,
     "API_SOURCES_TIMEOUT_SEC": float,
@@ -1244,7 +1246,6 @@ _OVERRIDABLE: dict[str, type] = {
     "LOG_LEVEL": None,  # special: str.upper()
     # ASTAP
     "ASTAP_FOV_HINT": float,
-    "ASTAP_MAX_STARS": int,
     "ASTAP_RETRY_WIDE_SEARCH": None,  # special: bool from string
     "ASTAP_RETRY_FULL_RESOLUTION": None,  # special: bool from string
     "ASTAP_WIDE_SEARCH_RADIUS_DEG": float,

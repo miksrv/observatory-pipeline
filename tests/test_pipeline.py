@@ -216,6 +216,7 @@ async def test_qc_ok_all_steps_called(mock_modules, tmp_path):
 
     pipeline.astrometry.solve.assert_called_once_with(
         fits_path, psf_fwhm_arcsec=3.2, psf_fwhm_px=2.0,
+        gaia_lookup=pipeline.catalog_matcher.get_gaia_stars,
     )
     pipeline.photometry.measure.assert_called_once()
     pipeline.api_client.post_frame.assert_called_once()

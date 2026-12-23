@@ -655,11 +655,11 @@ class TestAnisotropicPlateScale:
 
 class TestSourceFormat:
     async def test_sources_have_correct_keys(self):
-        """Every source dict must carry exactly: ra, dec, flux, fwhm, elongation, saturated, near_edge."""
+        """Every source dict must carry exactly: ra, dec, flux, fwhm, elongation, saturated, near_edge, _x, _y."""
         with _patch_astrometry():
             result = await astrometry.solve(_FITS_PATH)
 
-        required = {"ra", "dec", "flux", "fwhm", "elongation", "saturated", "near_edge"}
+        required = {"ra", "dec", "flux", "fwhm", "elongation", "saturated", "near_edge", "_x", "_y"}
         for src in result["sources"]:
             assert set(src.keys()) == required
 
@@ -1158,7 +1158,7 @@ class TestAstapFullResolutionRetry:
 
         assert run_mock.call_count == 2  # narrow, then full resolution; no wide search
         retry = run_mock.call_args_list[1].args[0]
-        assert retry[-2:] == ["-z", "1"]
+        assert retry[-4:] == ["-z", "1", "-s", "1000"]
         assert retry[retry.index("-r") + 1] == "0"  # still the narrow search window
         assert run_mock.call_args_list[1].kwargs["timeout"] == 42.0
 
@@ -1355,18 +1355,91 @@ class TestDistortionGuard:
         assert run_mock.call_count == 2
 
 
-class TestAstapMaxStars:
-    @pytest.mark.parametrize("stars", [1000, 0])
-    async def test_star_count_is_passed_unless_zero(self, monkeypatch, stars):
-        monkeypatch.setattr(config, "ASTAP_MAX_STARS", stars)
+class TestSolveCheckAgainstGaia:
+    """
+    A solve that puts few detections on Gaia stars is compared with astap's
+    other option sets, and the one that fits Gaia best is used
+    (modules/astrometry/_gaia_check.py).
+    """
+
+    _NX, _NY = 4000, 3000
+
+    @staticmethod
+    def _wcs(sip_shift_px: float):
+        from astropy.io import fits as afits
+        from astropy.wcs import WCS
+        h = afits.Header()
+        h["CTYPE1"], h["CTYPE2"] = "RA---TAN-SIP", "DEC--TAN-SIP"
+        h["CRVAL1"], h["CRVAL2"], h["CRPIX1"], h["CRPIX2"] = 23.5, 30.6, 2000.0, 1500.0
+        h["CD1_1"], h["CD1_2"], h["CD2_1"], h["CD2_2"] = -2.5e-4, 0.0, 0.0, 2.5e-4
+        h["A_ORDER"], h["B_ORDER"], h["A_2_0"], h["B_0_2"] = 2, 2, sip_shift_px / 2000.0 ** 2, 0.0
+        return WCS(h)
+
+    @pytest.fixture(autouse=True)
+    def _settings(self, monkeypatch):
+        monkeypatch.setattr(config, "ASTROMETRY_GAIA_CHECK_MIN_SHARE", 0.97)
+        monkeypatch.setattr(config, "ASTROMETRY_GAIA_CHECK_MIN_GAIN", 0.02)
+        monkeypatch.setattr(config, "STAR_ELONGATION_MAX", 1.5)
+
+    async def _check(self, first, alternatives, n=200, gaia=None):
+        """alternatives: a WCS per option set, None = astap found no solution."""
+        from modules.astrometry import _gaia_check
+        rng = np.random.default_rng(1)
+        xy = np.column_stack([rng.uniform(0, self._NX, n), rng.uniform(0, self._NY, n)])
+        detections = [
+            {"_x": x, "_y": y, "flux": 100.0 + i, "elongation": 1.1} for i, (x, y) in enumerate(xy)
+        ]
+        if gaia is None:
+            truth = self._wcs(0.0).all_pix2world(xy, 0)
+            gaia = [{"ra": r, "dec": d} for r, d in truth]
+        self.calls = []
+
+        async def _run(fits_path, output_base, ra, dec, args):
+            self.calls.append((ra, dec, args))
+            return alternatives[len(self.calls) - 1] is not None
+
+        with (
+            patch.object(_gaia_check, "run_alternative", _run),
+            patch.object(_gaia_check, "_read_wcs",
+                         lambda *_: (alternatives[len(self.calls) - 1], self._NX, self._NY)),
+        ):
+            return await _gaia_check.better_solution(
+                _FITS_PATH, first, 23.5, 30.6, 1.0, 0.9, detections, lambda *_: gaia)
+
+    async def test_a_good_solve_is_kept_without_solving_again(self):
+        assert await self._check(self._wcs(0.0), [None, None]) is None
+        assert self.calls == []
+
+    async def test_a_wrong_solve_is_replaced_by_the_one_that_fits_gaia_best(self):
+        right = self._wcs(0.0)
+        assert await self._check(self._wcs(80.0), [self._wcs(20.0), right]) is right
+        assert [c[:2] for c in self.calls] == [(23.5, 30.6)] * 2  # around the solved centre
+
+    async def test_a_worse_alternative_never_wins(self):
+        assert await self._check(self._wcs(20.0), [self._wcs(80.0), None]) is None
+
+    async def test_an_equal_alternative_does_not_replace_the_first_solve(self):
+        # A field Gaia does not resolve: every solve scores the same.
+        assert await self._check(self._wcs(20.0), [self._wcs(20.0), self._wcs(20.0)]) is None
+
+    async def test_no_gaia_keeps_the_first_solve(self):
+        assert await self._check(self._wcs(80.0), [None, None], gaia=[]) is None
+        assert self.calls == []
+
+    async def test_too_few_detections_say_nothing(self):
+        assert await self._check(self._wcs(80.0), [None, None], n=10) is None
+        assert self.calls == []
+
+    async def test_position_hint_and_options_reach_astap(self, monkeypatch):
+        from modules.astrometry._astap import run_alternative
+        monkeypatch.setattr(config, "ASTAP_FOV_HINT", 0.0)
         run_mock = MagicMock(return_value=MagicMock(returncode=0, stdout="Solution found", stderr=""))
         with patch("modules.astrometry.subprocess.run", run_mock):
-            await _run_astap_attempt(_FITS_PATH, None, wide_radius_deg=None)
+            assert await run_alternative(_FITS_PATH, "/tmp/x", 30.0, -20.0, ("-s", "1000")) is True
         cmd = run_mock.call_args.args[0]
-        if stars:
-            assert cmd[cmd.index("-s") + 1] == "1000"
-        else:
-            assert "-s" not in cmd
+        assert float(cmd[cmd.index("-ra") + 1]) == pytest.approx(2.0)     # hours
+        assert float(cmd[cmd.index("-spd") + 1]) == pytest.approx(70.0)   # from the south pole
+        assert cmd[-2:] == ["-s", "1000"]
 
 
 class TestInvalidWcs:

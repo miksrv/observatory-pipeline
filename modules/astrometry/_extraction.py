@@ -307,6 +307,8 @@ def _extract_sources(
                 "elongation": float(elongations[i]),
                 "saturated":  bool(saturated_mask[i]),
                 "near_edge":  bool(near_edge_mask[i]),
+                "_x":         float(objects["x"][i]),  # 0-based pixel; not for the wire
+                "_y":         float(objects["y"][i]),
             }
             for i in range(len(objects))
             if star_mask[i]
@@ -376,6 +378,8 @@ def _extract_sources(
                 "elongation": float(elongations[i]),
                 "saturated":  bool(saturated_mask[i]),
                 "near_edge":  bool(near_edge_mask[i]),
+                "_x":         float(objects["x"][i]),  # 0-based pixel; not for the wire
+                "_y":         float(objects["y"][i]),
             }
             for i in range(len(objects))
             if mask_all[i]
