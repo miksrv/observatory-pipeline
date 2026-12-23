@@ -30,6 +30,7 @@ original module's "Step 1/2/3/4" comments into actual function boundaries):
   _wcs.py             Step 2 — read/validate the resulting WCS
   _frame_geometry.py  Step 3 — frame centre, FOV, pixel scale from that WCS
   _extraction.py      Step 4 — sep source extraction + star filtering
+  _gaia_check.py      Step 5 — replace a solve that does not fit Gaia
   _streak.py          the streak-masking pre-pass _extraction.py calls
                        before its real sep.extract() (see config.STREAK_*)
 
@@ -65,9 +66,12 @@ import astropy.io.fits as fits  # noqa: F401 — see docstring above; patch() ta
 import sep  # noqa: F401 — see docstring above; patch() target resolution.
 import subprocess  # noqa: F401 — see docstring above; patch() target resolution.
 
+import config
+
 from ._astap import _run_astap
 from ._extraction import _extract_sources
 from ._frame_geometry import _frame_center_and_scale
+from ._gaia_check import GaiaLookup, better_solution
 from ._wcs import _read_wcs
 
 logger = logging.getLogger(__name__)
@@ -78,6 +82,7 @@ async def solve(
     psf_fwhm_arcsec: float | None = None,
     psf_fwhm_px: float | None = None,
     output_base: str | None = None,
+    gaia_lookup: GaiaLookup | None = None,
 ) -> dict[str, Any]:
     """
     Plate-solve a FITS frame and extract calibrated source positions.
@@ -132,6 +137,11 @@ async def solve(
         behaviour, unchanged) — a caller doing repeated ad hoc solves against
         the same frame can pass a scratch path here instead, so it doesn't
         litter that frame's own directory with side files.
+    gaia_lookup:
+        ``catalog_matcher.get_gaia_stars`` — passed in so this package does not
+        depend on the catalogs. When given, a solve that puts too few
+        detections on Gaia stars is compared with astap's other solves and the
+        best one is used (``_gaia_check.py``). None = no check.
 
     Returns
     -------
@@ -232,6 +242,24 @@ async def solve(
             fits_path, wcs, pixel_scale_arcsec, naxis1, naxis2,
             psf_fwhm_arcsec, fits_filename,
         )
+
+        # Step 5 — Check the solve against Gaia; steps 3–4 again on a better one
+        if gaia_lookup is not None and config.ASTROMETRY_GAIA_CHECK_MIN_SHARE > 0:
+            better = await better_solution(
+                fits_path, wcs, ra_center, dec_center, fov_deg, pixel_scale_arcsec,
+                sources_all, gaia_lookup,
+            )
+            if better is not None:
+                wcs = better
+                ra_center, dec_center, fov_deg, pixel_scale_arcsec, position_angle_deg = (
+                    _frame_center_and_scale(wcs, naxis1, naxis2, fits_filename)
+                )
+                if psf_fwhm_px is not None and psf_fwhm_px > 0 and pixel_scale_arcsec > 0:
+                    psf_fwhm_arcsec = psf_fwhm_px * pixel_scale_arcsec
+                sources, sources_all = _extract_sources(
+                    fits_path, wcs, pixel_scale_arcsec, naxis1, naxis2,
+                    psf_fwhm_arcsec, fits_filename,
+                )
 
         return {
             "ra_center":         ra_center,

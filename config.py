@@ -280,6 +280,17 @@ SATURATED_HALO_RADIUS_FWHM: float = float(_get("SATURATED_HALO_RADIUS_FWHM", "2.
 # instrument rather than switching the check off.
 ASTROMETRY_PIXEL_SCALE_MIN_ARCSEC: float = float(_get("ASTROMETRY_PIXEL_SCALE_MIN_ARCSEC", "0.05"))
 ASTROMETRY_PIXEL_SCALE_MAX_ARCSEC: float = float(_get("ASTROMETRY_PIXEL_SCALE_MAX_ARCSEC", "60.0"))
+# Largest SIP distortion a solve may claim anywhere on the frame, as a fraction
+# of the frame diagonal. A solve above it is repeated with other astap options
+# and rejected if none helps. Real telescope fields stay around 1% (2° wide)
+# or below; astap's bad fits were 4.9-6.7%. Raise it for a very wide lens.
+ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC: float = float(_get("ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC", "0.03"))
+# Check every solve against Gaia: when fewer than this share of the frame's
+# bright detections land on a Gaia star, astap solves the frame again with other
+# options (~2 s each) and the solve that fits Gaia best is used, if it gains at
+# least MIN_GAIN. See modules/astrometry/_gaia_check.py. MIN_SHARE 0 = off.
+ASTROMETRY_GAIA_CHECK_MIN_SHARE: float = float(_get("ASTROMETRY_GAIA_CHECK_MIN_SHARE", "0.97"))
+ASTROMETRY_GAIA_CHECK_MIN_GAIN: float = float(_get("ASTROMETRY_GAIA_CHECK_MIN_GAIN", "0.02"))
 
 # ---------------------------------------------------------------------------
 # Recovering a lost science payload
@@ -1161,6 +1172,9 @@ _OVERRIDABLE: dict[str, type] = {
     "FORCED_PHOTOMETRY_BLEND_FWHM": float,
     "ASTROMETRY_PIXEL_SCALE_MIN_ARCSEC": float,
     "ASTROMETRY_PIXEL_SCALE_MAX_ARCSEC": float,
+    "ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC": float,
+    "ASTROMETRY_GAIA_CHECK_MIN_SHARE": float,
+    "ASTROMETRY_GAIA_CHECK_MIN_GAIN": float,
     "API_RECOVERY_MAX_ATTEMPTS": int,
     "API_OUTAGE_RETRY_SEC": float,
     "API_SOURCES_TIMEOUT_SEC": float,

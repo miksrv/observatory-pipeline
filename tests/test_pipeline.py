@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import copy
 import os
-from unittest.mock import AsyncMock, MagicMock, patch, Mock
+from unittest.mock import ANY, AsyncMock, MagicMock, patch, Mock
 
 import numpy as np
 import pytest
@@ -149,6 +149,7 @@ def mock_modules(monkeypatch, fits_file, tmp_path):
     # force in the common case; individual tests override these to exercise
     # the merge path.
     cat_mock.get_gaia_stars = MagicMock(return_value=[])
+    cat_mock.get_gaia_stars_or_raise = MagicMock(return_value=[])
     cat_mock.get_mpc_objects = MagicMock(return_value=[])
     monkeypatch.setattr("pipeline.catalog_matcher", cat_mock)
 
@@ -216,6 +217,7 @@ async def test_qc_ok_all_steps_called(mock_modules, tmp_path):
 
     pipeline.astrometry.solve.assert_called_once_with(
         fits_path, psf_fwhm_arcsec=3.2, psf_fwhm_px=2.0,
+        gaia_lookup=ANY,
     )
     pipeline.photometry.measure.assert_called_once()
     pipeline.api_client.post_frame.assert_called_once()
@@ -3695,3 +3697,39 @@ async def test_analyze_frame_refuses_a_missing_file_before_registering(mock_modu
         await pipeline.analyze_frame(str(tmp_path / "gone" / "M51_Light_L_300_2026-01-01T00-00-00.fits"))
 
     pipeline.api_client.post_frame.assert_not_awaited()
+
+
+def _solve_that_asks_gaia(result):
+    """A mocked astrometry.solve() that runs its Gaia check and survives a failed lookup."""
+    async def _solve(fits_path, gaia_lookup=None, **kwargs):
+        try:
+            gaia_lookup(10.0, 20.0, 1.0)
+        except Exception:
+            pass
+        return result
+    return _solve
+
+
+async def test_gaia_down_during_the_solve_check_waits_before_matching(mock_modules, monkeypatch):
+    import config
+    monkeypatch.setattr(config, "CATALOG_OUTAGE_WAIT_FOR", ["Gaia DR3"])
+    pipeline.astrometry.solve = _solve_that_asks_gaia(pipeline.astrometry.solve.return_value)
+    pipeline.catalog_matcher.get_gaia_stars_or_raise.side_effect = RuntimeError("down")
+
+    with pytest.raises(pipeline.CatalogUnavailable):
+        await pipeline.analyze_frame(str(mock_modules), wait_for_catalogs=True)
+
+    pipeline.catalog_matcher.match.assert_not_called()
+    pipeline.api_client.post_frame.assert_not_called()
+
+
+@pytest.mark.parametrize("down", [True, False])
+async def test_an_unchecked_solve_is_reported(mock_modules, down):
+    pipeline.astrometry.solve = _solve_that_asks_gaia(pipeline.astrometry.solve.return_value)
+    if down:
+        pipeline.catalog_matcher.get_gaia_stars_or_raise.side_effect = RuntimeError("down")
+
+    await pipeline.analyze_frame(str(mock_modules))
+
+    processing = pipeline.api_client.post_frame.call_args.args[0]["processing"]
+    assert ("solve_check_error" in processing["issues"]) is down

@@ -220,6 +220,7 @@ async def _render(fits_path: str) -> dict:
             ),
             psf_fwhm_px=qc_result.get("fwhm_median_px"),
             output_base=output_base,
+            gaia_lookup=catalog_matcher.get_gaia_stars_or_raise,
         )
         if not astro:
             raise RuntimeError(f"Astrometry failed for {filename} — no WCS solution to render against")

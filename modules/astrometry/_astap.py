@@ -21,6 +21,8 @@ from astropy.wcs import WCS
 
 import config
 
+from ._wcs import sip_displacement_frac
+
 logger = logging.getLogger(__name__)
 
 # Every card that describes a world coordinate system — linear part, SIP
@@ -37,6 +39,8 @@ _WCS_CARD_RE = re.compile(
 # Extra arguments of the full-resolution retry (config.ASTAP_RETRY_FULL_RESOLUTION):
 # no downsampling, and up to 1000 stars instead of astap's default 500.
 _FULL_RESOLUTION_ARGS: tuple[str, ...] = ("-z", "1", "-s", "1000")
+# Option sets _gaia_check.py tries when the first solve does not fit Gaia.
+ALTERNATIVE_ARGS: tuple[tuple[str, ...], ...] = (("-s", "1000"), _FULL_RESOLUTION_ARGS)
 
 # Header cards astap reads its position hint from when no WCS is present.
 _RA_HINT_KEYS = ("RA", "OBJCTRA")
@@ -141,6 +145,32 @@ def _wcs_free_copy(fits_path: str, tmp_dir: str) -> tuple[str, float | None]:
     return copy_path, (None if has_scale else fov_deg)
 
 
+def _is_overdistorted(fits_path: str, output_base: str | None) -> bool:
+    """
+    Whether the ``.wcs`` file astap has just written claims more SIP distortion
+    than config.ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC.
+
+    False when the file cannot be read: ``_read_wcs()`` handles that case.
+    """
+    try:
+        header = fits.getheader(fits_path)
+        with fits.open((output_base or os.path.splitext(fits_path)[0]) + ".wcs") as hdul:
+            wcs = WCS(hdul[0].header)
+        frac = sip_displacement_frac(wcs, int(header["NAXIS1"]), int(header["NAXIS2"]))
+    except Exception as exc:
+        logger.debug("Could not check the SIP terms astap wrote for %s: %s", fits_path, exc)
+        return False
+    if frac <= config.ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC:
+        return False
+    logger.warning(
+        "astap's distortion fit for %s moves pixels by up to %.1f%% of the frame diagonal "
+        "(limit %.1f%%) — not a real optical distortion",
+        os.path.basename(fits_path), frac * 100.0,
+        config.ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC * 100.0,
+    )
+    return True
+
+
 async def _run_astap(fits_path: str, output_base: str | None) -> bool:
     """
     Run astap plate solver against fits_path via xvfb-run.
@@ -168,6 +198,10 @@ async def _run_astap(fits_path: str, output_base: str | None) -> bool:
     (timeout, missing binary, permission error, non-solution-related
     subprocess error) is NOT retried — a wider radius wouldn't fix those.
 
+    A narrow solve with an implausible distortion fit (``_is_overdistorted()``)
+    is repeated with ``ALTERNATIVE_ARGS``, which fit it from other stars, but
+    never with the wide search: the pointing was right.
+
     Async because the astap subprocess runs off the event loop — see
     ``_run_astap_attempt()``.
 
@@ -190,7 +224,19 @@ async def _run_astap(fits_path: str, output_base: str | None) -> bool:
             input_path, output_base, wide_radius_deg=None, fov_hint_deg=fov_hint_deg,
         )
         if outcome == "solved":
-            return True
+            if not await asyncio.to_thread(_is_overdistorted, fits_path, output_base):
+                return True
+            for args in ALTERNATIVE_ARGS:
+                logger.info("astap: solving %s again with %s", fits_path, " ".join(args))
+                again = await _run_astap_attempt(
+                    input_path, output_base, wide_radius_deg=None,
+                    fov_hint_deg=fov_hint_deg, extra_args=args,
+                )
+                if again == "solved" and not await asyncio.to_thread(
+                    _is_overdistorted, fits_path, output_base,
+                ):
+                    return True
+            return False
 
         if outcome == "no_solution" and config.ASTAP_RETRY_FULL_RESOLUTION:
             logger.info(
@@ -222,6 +268,26 @@ async def _run_astap(fits_path: str, output_base: str | None) -> bool:
             return outcome == "solved"
 
         return False
+
+
+async def run_alternative(
+    fits_path: str, output_base: str, ra_deg: float, dec_deg: float, extra_args: tuple[str, ...],
+) -> bool:
+    """
+    Solve an already solved frame once more with ``extra_args``, searching
+    around the centre the first solve found (the mount position may be wrong).
+    The side files go to ``output_base``. True when astap found a solution and
+    wrote it (without the file ``_read_wcs()`` would return the header's WCS).
+    """
+    with tempfile.TemporaryDirectory(prefix="astap-input-") as tmp_dir:
+        input_path, fov_hint_deg = await asyncio.to_thread(_wcs_free_copy, fits_path, tmp_dir)
+        # astap takes RA in hours and the distance from the south pole.
+        position = ("-ra", f"{ra_deg / 15.0:.6f}", "-spd", f"{dec_deg + 90.0:.6f}")
+        outcome = await _run_astap_attempt(
+            input_path, output_base, wide_radius_deg=None,
+            fov_hint_deg=fov_hint_deg, extra_args=position + extra_args,
+        )
+    return outcome == "solved" and os.path.exists(output_base + ".wcs")
 
 
 async def _run_astap_attempt(

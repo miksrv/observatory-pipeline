@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.2
+
+### Patch Changes
+
+- Astrometry: every solve is checked against Gaia. When too few detections land on a Gaia star (`ASTROMETRY_GAIA_CHECK_MIN_SHARE`), astap solves the frame again with other options and the best fit is used (at least `ASTROMETRY_GAIA_CHECK_MIN_GAIN` better). Wrong or missing distortion terms left stars up to 230" off and gave thousands of false uncatalogued sources per frame (NGC6992, NGC6888, one M33 frame). Re-ANALYZE such frames
+- Astrometry: a solve whose distortion terms move pixels by more than `ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC` (3%) of the frame diagonal is repeated with other options, and rejected if none helps
+- Processing report: new issue code `solve_check_error`, Gaia did not answer while the solve was being checked (the frame is `DEGRADED`)
+
 ## 1.9.1
 
 ### Patch Changes

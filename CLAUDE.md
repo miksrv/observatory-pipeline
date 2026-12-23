@@ -396,7 +396,7 @@ fraction.
 ### `modules/astrometry/`
 Package: `_astap.py` (runs astap), `_wcs.py` (read/validate WCS), `_frame_geometry.py`
 (centre/FOV/scale/position angle), `_extraction.py` (sep + star filters), `_streak.py`
-(streak pre-pass). `solve()` lives in `__init__.py`.
+(streak pre-pass), `_gaia_check.py` (solve check). `solve()` lives in `__init__.py`.
 
 - **astap** runs via `xvfb-run` without `-update` (never writes into the FITS; only `.wcs`/`.ini`/
   `.log` side files), on a worker thread (`asyncio.to_thread`) with `subprocess.run(timeout=)`.
@@ -404,6 +404,13 @@ Package: `_astap.py` (runs astap), `_wcs.py` (read/validate WCS), `_frame_geomet
   Gaia in the outer third of a 2° frame (no catalog match → UNKNOWN/MOVING_UNKNOWN); with SIP
   ≤ 1.4". Every consumer uses `all_pix2world`/`pixel_to_world`, which apply it; the archived
   header keeps it (`to_header(relax=True)`, stale SIP cards stripped first).
+- **Solve check** (`_gaia_check.py`): astap's SIP fit depends on the stars it is given, and no option
+  set suits every frame (1000 stars instead of 500: better on 102 frames, worse on 62). When fewer
+  than `ASTROMETRY_GAIA_CHECK_MIN_SHARE` of the bright round detections land on a Gaia star, the frame
+  is solved again with `ALTERNATIVE_ARGS` around the solved centre and the best share wins; a good or
+  a tied first solve stays. Gaia comes in as `gaia_lookup` (`catalog_matcher.get_gaia_stars_or_raise`,
+  cached for `match()`); without Gaia the first solve stands and the frame is `DEGRADED`
+  (`solve_check_error`), or waits like for any Gaia outage (`CATALOG_OUTAGE_WAIT_FOR`).
 - The fresh `.wcs` side file is **preferred over any WCS already in the header** — capture
   software writes mount-pointing WCS that looks valid but can be arcminutes off. Header WCS is only
   a fallback.
@@ -415,7 +422,9 @@ Package: `_astap.py` (runs astap), `_wcs.py` (read/validate WCS), `_frame_geomet
   (`-z 1 -s 1000`, `ASTAP_RETRY_FULL_RESOLUTION` — astap's auto downsampling merges crowded fields
   like M3), then the wide blind search (`ASTAP_RETRY_WIDE_SEARCH`). A timeout/crash is never retried.
 - `_is_plausible_wcs()` checks the solve (sky-valid reference, scale within
-  `ASTROMETRY_PIXEL_SCALE_MIN/MAX_ARCSEC`, non-degenerate CD, finite round trip); failure →
+  `ASTROMETRY_PIXEL_SCALE_MIN/MAX_ARCSEC`, non-degenerate CD, SIP shift within
+  `ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC` — above it `ALTERNATIVE_ARGS` are tried first — finite
+  round trip); failure →
   `solve()` returns `{}`. A confidently wrong WCS is worse than none (risk concentrates in the
   `ASTAP_RETRY_WIDE_SEARCH` blind retry).
 - **Streak pre-pass** (`config.STREAK_*`): a coarse, low-threshold, non-deblended pass masks
