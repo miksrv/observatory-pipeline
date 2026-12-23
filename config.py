@@ -1172,6 +1172,7 @@ _OVERRIDABLE: dict[str, type] = {
     "FORCED_PHOTOMETRY_BLEND_FWHM": float,
     "ASTROMETRY_PIXEL_SCALE_MIN_ARCSEC": float,
     "ASTROMETRY_PIXEL_SCALE_MAX_ARCSEC": float,
+    "ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC": float,
     "API_RECOVERY_MAX_ATTEMPTS": int,
     "API_OUTAGE_RETRY_SEC": float,
     "API_SOURCES_TIMEOUT_SEC": float,
@@ -1243,6 +1244,7 @@ _OVERRIDABLE: dict[str, type] = {
     "LOG_LEVEL": None,  # special: str.upper()
     # ASTAP
     "ASTAP_FOV_HINT": float,
+    "ASTAP_MAX_STARS": int,
     "ASTAP_RETRY_WIDE_SEARCH": None,  # special: bool from string
     "ASTAP_RETRY_FULL_RESOLUTION": None,  # special: bool from string
     "ASTAP_WIDE_SEARCH_RADIUS_DEG": float,

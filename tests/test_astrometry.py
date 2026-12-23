@@ -1290,9 +1290,9 @@ class TestDistortionGuard:
             shift = shift_full_resolution if "-z" in cmd else shift_first
             if shift is None:
                 return MagicMock(returncode=1, stdout="No solution found", stderr="")
-            frame = cmd[cmd.index("-f") + 1]
+            target = cmd[cmd.index("-o" if "-o" in cmd else "-f") + 1]
             afits.PrimaryHDU(header=self._header(shift)).writeto(
-                os.path.splitext(frame)[0] + ".wcs", overwrite=True)
+                os.path.splitext(target)[0] + ".wcs", overwrite=True)
             return MagicMock(returncode=0, stdout="Solution found", stderr="")
 
         return MagicMock(side_effect=_run)
@@ -1310,6 +1310,13 @@ class TestDistortionGuard:
         frac = sip_displacement_frac(WCS(self._header(shift)), self._NX, self._NY)
         assert frac == pytest.approx(shift / 5000.0, rel=2e-3)
 
+    def test_a_distortion_in_y_alone_counts(self):
+        from astropy.wcs import WCS
+        from modules.astrometry._wcs import sip_displacement_frac
+        header = self._header(0.0)
+        header["B_0_2"] = 250.0 / (self._NY / 2) ** 2
+        assert sip_displacement_frac(WCS(header), self._NX, self._NY) == pytest.approx(0.05, rel=2e-3)
+
     def test_a_linear_wcs_has_no_displacement(self):
         from astropy.wcs import WCS
         from modules.astrometry._wcs import sip_displacement_frac
@@ -1321,14 +1328,16 @@ class TestDistortionGuard:
             assert await _run_astap(self._frame(tmp_path), None) is True
         assert run_mock.call_count == 1
 
-    async def test_a_wild_fit_is_replaced_by_the_full_resolution_solve(self, tmp_path):
+    @pytest.mark.parametrize("scratch_name", [None, "solve_60.0s_0024"])
+    async def test_a_wild_fit_is_replaced_by_the_full_resolution_solve(self, tmp_path, scratch_name):
         from modules.astrometry._wcs import _read_wcs
         frame = self._frame(tmp_path)
+        output_base = scratch_name and str(tmp_path / scratch_name)
         run_mock = self._astap(250.0, 50.0)
         with patch("modules.astrometry.subprocess.run", run_mock):
-            assert await _run_astap(frame, None) is True
+            assert await _run_astap(frame, output_base) is True
         assert run_mock.call_count == 2
-        wcs, _, _ = _read_wcs(frame, None)
+        wcs, _, _ = _read_wcs(frame, output_base)
         assert wcs.sip.a[2, 0] == pytest.approx(50.0 / 2000.0 ** 2)
 
     async def test_a_fit_that_stays_wild_is_rejected(self, tmp_path):
