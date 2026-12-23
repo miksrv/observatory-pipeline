@@ -587,3 +587,23 @@ def get_gaia_stars(ra_center: float, dec_center: float, fov_deg: float) -> list[
     Propagating here as well would apply the shift twice.
     """
     return _query_gaia(ra_center, dec_center, fov_deg)
+
+
+class GaiaUnavailable(Exception):
+    """No configured Gaia source answered."""
+
+
+def get_gaia_stars_or_raise(ra_center: float, dec_center: float, fov_deg: float) -> list[dict]:
+    """
+    ``get_gaia_stars()`` for a caller that must tell an outage from an empty
+    field: raises GaiaUnavailable when no source answered (``astrometry``'s
+    solve check, which would otherwise be skipped without a trace).
+    """
+    token = _outcome.start()
+    try:
+        stars = _query_gaia(ra_center, dec_center, fov_deg)
+    finally:
+        outcomes = _outcome.finish(token)
+    if outcomes.get("Gaia DR3") == _outcome.FAILED:
+        raise GaiaUnavailable("no Gaia source answered")
+    return stars

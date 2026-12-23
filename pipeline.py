@@ -515,6 +515,17 @@ async def analyze_frame(
     # them without touching their own conditions.
     # ------------------------------------------------------------------
     astro_result: dict = {}
+    # The solve check asked Gaia and got no answer: a wrong solve may stand.
+    solve_unchecked = False
+
+    def _gaia_lookup(ra: float, dec: float, fov: float) -> list[dict]:
+        nonlocal solve_unchecked
+        try:
+            return catalog_matcher.get_gaia_stars_or_raise(ra, dec, fov)
+        except Exception:
+            solve_unchecked = True
+            raise
+
     if quality_flag != "OK":
         logger.debug(
             "QC rejected — skipping astrometry/subtraction/catalog matching/photometry",
@@ -526,7 +537,7 @@ async def analyze_frame(
                 fits_path,
                 psf_fwhm_arcsec=psf_fwhm_arcsec,
                 psf_fwhm_px=psf_fwhm_px,
-                gaia_lookup=getattr(catalog_matcher, "get_gaia_stars", None),
+                gaia_lookup=_gaia_lookup if catalog_matcher is not None else None,
             )
             logger.info(
                 "Astrometry: ra=%.4f dec=%.4f sources=%d",
@@ -544,6 +555,11 @@ async def analyze_frame(
             astro_result = {}
     else:
         logger.debug("Astrometry module not available — skipping", extra=extra)
+
+    # Stop here rather than after matching: that would only ask Gaia again.
+    if solve_unchecked and wait_for_catalogs and "Gaia DR3" in config.CATALOG_OUTAGE_WAIT_FOR:
+        _cleanup_astap_files(fits_path)
+        raise CatalogUnavailable(["Gaia DR3"])
 
     # ------------------------------------------------------------------
     # Re-anchor the PSF estimate onto the solved plate scale.
@@ -619,7 +635,7 @@ async def analyze_frame(
     # block (_processing_report()): a step that raised is caught and the
     # frame goes on with partial results, so without this nothing outside
     # the log would say the frame was analysed incompletely.
-    step_errors: list[str] = []
+    step_errors: list[str] = ["solve_check"] if solve_unchecked else []
     catalog_status: dict[str, str] = {}
     calibration: str | None = None
 
@@ -2729,7 +2745,8 @@ def _processing_report(
     ``catalog_failed:Gaia DR3``), ``catalog_error:<catalog>`` (it answered, but
     matching against it raised), ``calibration_failed`` (a broadband frame got
     no zero point BECAUSE Gaia or photometry failed — a re-run can fix it), and
-    ``<step>_error`` for a step that raised (``subtraction``,
+    ``<step>_error`` for a step that raised (``solve_check`` — Gaia did not
+    answer while the plate solve was being checked against it, ``subtraction``,
     ``catalog_matching``, ``photometry``, ``forced_photometry``). Not issues
     (reported, but a re-run changes nothing): a catalog switched off or not
     covering the field, a narrowband/8-bit frame left uncalibrated on purpose,

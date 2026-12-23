@@ -1336,7 +1336,7 @@ class TestDistortionGuard:
         run_mock = self._astap(250.0, 50.0)
         with patch("modules.astrometry.subprocess.run", run_mock):
             assert await _run_astap(frame, output_base) is True
-        assert run_mock.call_count == 2
+        assert run_mock.call_count == 3  # first, -s 1000, full resolution
         wcs, _, _ = _read_wcs(frame, output_base)
         assert wcs.sip.a[2, 0] == pytest.approx(50.0 / 2000.0 ** 2)
 
@@ -1344,15 +1344,16 @@ class TestDistortionGuard:
         from modules.astrometry._wcs import _read_wcs
         frame = self._frame(tmp_path)
         with patch("modules.astrometry.subprocess.run", self._astap(250.0, 250.0)):
-            assert await _run_astap(frame, None) is True
-        assert _read_wcs(frame, None) is None
+            assert await _run_astap(frame, None) is False
+        assert _read_wcs(frame, None) is None  # and the reader has its own gate
 
     async def test_no_wide_search_after_a_wild_fit(self, tmp_path):
         # The narrow window found the field; the first solve must not be used either.
         run_mock = self._astap(250.0, None)
         with patch("modules.astrometry.subprocess.run", run_mock):
             assert await _run_astap(self._frame(tmp_path), None) is False
-        assert run_mock.call_count == 2
+        assert run_mock.call_count == 3
+        assert not any("30.0" in c.args[0] for c in run_mock.call_args_list)
 
 
 class TestSolveCheckAgainstGaia:
@@ -1430,12 +1431,67 @@ class TestSolveCheckAgainstGaia:
         assert await self._check(self._wcs(80.0), [None, None], n=10) is None
         assert self.calls == []
 
-    async def test_position_hint_and_options_reach_astap(self, monkeypatch):
+    def test_share_uses_zero_based_pixels(self):
+        from scipy.spatial import cKDTree
+        from modules.astrometry._gaia_check import _matched_share, _unit_vectors
+        wcs = self._wcs(0.0)
+        xy = np.array([[100.0, 200.0], [3000.0, 2500.0]])
+        sky = wcs.all_pix2world(xy, 0)
+        tree = cKDTree(_unit_vectors(sky[:, 0], sky[:, 1]))
+        assert _matched_share(wcs, xy, tree, np.radians(0.1 / 3600.0)) == 1.0  # a pixel is 0.9"
+
+    async def test_solve_returns_everything_from_the_replacement(self, tmp_path, monkeypatch):
+        """End to end: wrong first solve, right second one, sources re-extracted on it."""
+        from astropy.io import fits as afits
+        monkeypatch.setattr(config, "ASTAP_FOV_HINT", 0.0)
+        ny, nx = 600, 800
+        rng = np.random.default_rng(3)
+        image = rng.normal(1000.0, 5.0, (ny, nx))
+        stars = np.array([(x, y) for x in range(60, 760, 70) for y in range(60, 560, 70)], dtype=float)
+        yy, xx = np.mgrid[0:ny, 0:nx]
+        for x, y in stars:
+            image += 8000.0 * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * 2.0 ** 2))
+        frame = tmp_path / "frame.fits"
+        afits.PrimaryHDU(data=image.astype(np.float32)).writeto(frame)
+
+        def _header(shift_px):
+            h = self._wcs(0.0).to_header(relax=True)
+            for key in list(h):
+                if key[:2] in ("A_", "B_"):
+                    del h[key]
+            h["CTYPE1"], h["CTYPE2"] = "RA---TAN", "DEC--TAN"
+            h["CRPIX1"], h["CRPIX2"] = 400.0 + shift_px, 300.0
+            return h
+
+        def _run(cmd, **kwargs):
+            out = os.path.splitext(cmd[cmd.index("-o") + 1])[0] if "-o" in cmd else str(tmp_path / "frame")
+            afits.PrimaryHDU(header=_header(0.0 if "-s" in cmd else 25.0)).writeto(out + ".wcs", overwrite=True)
+            return MagicMock(returncode=0, stdout="Solution found", stderr="")
+
+        from astropy.wcs import WCS
+        truth = WCS(_header(0.0)).all_pix2world(stars, 0)
+        gaia = [{"ra": r, "dec": d} for r, d in truth]
+        with patch("modules.astrometry.subprocess.run", MagicMock(side_effect=_run)):
+            unchecked = await astrometry.solve(str(frame))
+            checked = await astrometry.solve(str(frame), gaia_lookup=lambda *_: gaia)
+
+        assert unchecked["wcs"].wcs.crpix[0] == pytest.approx(425.0)
+        assert checked["wcs"].wcs.crpix[0] == pytest.approx(400.0)
+        assert len(checked["sources_all"]) >= 50
+        for s in checked["sources_all"]:
+            d = np.hypot((truth[:, 0] - s["ra"]) * np.cos(np.radians(s["dec"])), truth[:, 1] - s["dec"])
+            assert d.min() * 3600.0 < 1.0
+
+    async def test_position_hint_and_options_reach_astap(self, monkeypatch, tmp_path):
         from modules.astrometry._astap import run_alternative
         monkeypatch.setattr(config, "ASTAP_FOV_HINT", 0.0)
         run_mock = MagicMock(return_value=MagicMock(returncode=0, stdout="Solution found", stderr=""))
         with patch("modules.astrometry.subprocess.run", run_mock):
-            assert await run_alternative(_FITS_PATH, "/tmp/x", 30.0, -20.0, ("-s", "1000")) is True
+            base = str(tmp_path / "x")
+            # "Solution found" without a .wcs would read the header's WCS instead
+            assert await run_alternative(_FITS_PATH, base, 30.0, -20.0, ("-s", "1000")) is False
+            (tmp_path / "x.wcs").touch()
+            assert await run_alternative(_FITS_PATH, base, 30.0, -20.0, ("-s", "1000")) is True
         cmd = run_mock.call_args.args[0]
         assert float(cmd[cmd.index("-ra") + 1]) == pytest.approx(2.0)     # hours
         assert float(cmd[cmd.index("-spd") + 1]) == pytest.approx(70.0)   # from the south pole

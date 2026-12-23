@@ -199,8 +199,8 @@ async def _run_astap(fits_path: str, output_base: str | None) -> bool:
     subprocess error) is NOT retried — a wider radius wouldn't fix those.
 
     A narrow solve with an implausible distortion fit (``_is_overdistorted()``)
-    also gets the full-resolution attempt, which fits it from other stars, but
-    never the wide search: the pointing was right.
+    is repeated with ``ALTERNATIVE_ARGS``, which fit it from other stars, but
+    never with the wide search: the pointing was right.
 
     Async because the astap subprocess runs off the event loop — see
     ``_run_astap_attempt()``.
@@ -226,11 +226,21 @@ async def _run_astap(fits_path: str, output_base: str | None) -> bool:
         if outcome == "solved":
             if not await asyncio.to_thread(_is_overdistorted, fits_path, output_base):
                 return True
-            outcome = "overdistorted"
+            for args in ALTERNATIVE_ARGS:
+                logger.info("astap: solving %s again with %s", fits_path, " ".join(args))
+                again = await _run_astap_attempt(
+                    input_path, output_base, wide_radius_deg=None,
+                    fov_hint_deg=fov_hint_deg, extra_args=args,
+                )
+                if again == "solved" and not await asyncio.to_thread(
+                    _is_overdistorted, fits_path, output_base,
+                ):
+                    return True
+            return False
 
-        if outcome in ("no_solution", "overdistorted") and config.ASTAP_RETRY_FULL_RESOLUTION:
+        if outcome == "no_solution" and config.ASTAP_RETRY_FULL_RESOLUTION:
             logger.info(
-                "astap found no usable solution for %s — retrying the narrow search at full "
+                "astap found no solution for %s — retrying the narrow search at full "
                 "resolution with more stars (%s)",
                 fits_path, " ".join(_FULL_RESOLUTION_ARGS),
             )
@@ -239,7 +249,6 @@ async def _run_astap(fits_path: str, output_base: str | None) -> bool:
                 fov_hint_deg=fov_hint_deg, extra_args=_FULL_RESOLUTION_ARGS,
             )
             if retry == "solved":
-                # Still overdistorted: _read_wcs() rejects it.
                 return True
             # `outcome` stays "no_solution": a full-resolution pass that timed
             # out on a big sensor must not cost a mis-pointed frame its wide search.
@@ -267,7 +276,8 @@ async def run_alternative(
     """
     Solve an already solved frame once more with ``extra_args``, searching
     around the centre the first solve found (the mount position may be wrong).
-    The side files go to ``output_base``. True when astap found a solution.
+    The side files go to ``output_base``. True when astap found a solution and
+    wrote it (without the file ``_read_wcs()`` would return the header's WCS).
     """
     with tempfile.TemporaryDirectory(prefix="astap-input-") as tmp_dir:
         input_path, fov_hint_deg = await asyncio.to_thread(_wcs_free_copy, fits_path, tmp_dir)
@@ -277,7 +287,7 @@ async def run_alternative(
             input_path, output_base, wide_radius_deg=None,
             fov_hint_deg=fov_hint_deg, extra_args=position + extra_args,
         )
-    return outcome == "solved"
+    return outcome == "solved" and os.path.exists(output_base + ".wcs")
 
 
 async def _run_astap_attempt(

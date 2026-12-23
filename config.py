@@ -281,8 +281,8 @@ SATURATED_HALO_RADIUS_FWHM: float = float(_get("SATURATED_HALO_RADIUS_FWHM", "2.
 ASTROMETRY_PIXEL_SCALE_MIN_ARCSEC: float = float(_get("ASTROMETRY_PIXEL_SCALE_MIN_ARCSEC", "0.05"))
 ASTROMETRY_PIXEL_SCALE_MAX_ARCSEC: float = float(_get("ASTROMETRY_PIXEL_SCALE_MAX_ARCSEC", "60.0"))
 # Largest SIP distortion a solve may claim anywhere on the frame, as a fraction
-# of the frame diagonal. A solve above it is repeated at full resolution and
-# rejected if that does not help. Real telescope fields stay around 1% (2° wide)
+# of the frame diagonal. A solve above it is repeated with other astap options
+# and rejected if none helps. Real telescope fields stay around 1% (2° wide)
 # or below; astap's bad fits were 4.9-6.7%. Raise it for a very wide lens.
 ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC: float = float(_get("ASTROMETRY_SIP_MAX_DISPLACEMENT_FRAC", "0.03"))
 # Check every solve against Gaia: when fewer than this share of the frame's
