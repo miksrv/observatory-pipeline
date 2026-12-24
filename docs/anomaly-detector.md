@@ -472,6 +472,11 @@ reason a diffuse candidate is never taken for a star's residual
 (`_is_residual_of_catalogued_star()`): its FWHM would stretch the residual radius over
 any star within a minute of arc.
 
+An ordinary uncatalogued detection that wide is held to the rule too, unless it is a trail
+(elongation above `SPACE_DEBRIS_ELONGATION_MIN`, where the FWHM is its length): it is a knot of
+a nebula, whose centroid wanders with the seeing and reads as moved (NGC6992 Ha 2023-07-26: 65
+`MOVING_UNKNOWN` on one frame, all on the filaments).
+
 So an alert from a sequence's last frame, or from detection run before the next frames
 were ingested, stands as before (unless its frame is suspect or it is diffuse); running `DETECT_ANOMALIES` once a night's frames are all
 in gives the check its evidence.

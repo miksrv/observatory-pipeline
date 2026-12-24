@@ -1348,11 +1348,34 @@ def _noise_correlation_factor(
     return min(factor, cap)
 
 
+def _peak_spread(image: np.ndarray, x: float, y: float) -> Optional[float]:
+    """
+    How much of the brightest pixel's light its neighbours share: the mean of
+    the four adjacent pixels over the peak, at the brightest pixel within 2 px
+    of (x, y). None when the box touches the image border.
+    """
+    row, col = int(round(y)), int(round(x))
+    height, width = image.shape
+    if not (3 <= row < height - 3 and 3 <= col < width - 3):
+        return None
+    box = image[row - 2:row + 3, col - 2:col + 3]
+    d_row, d_col = np.unravel_index(int(box.argmax()), box.shape)
+    row, col = row - 2 + int(d_row), col - 2 + int(d_col)
+    peak = float(image[row, col])
+    if peak <= 0:
+        return None
+    neighbours = (
+        image[row - 1, col] + image[row + 1, col] + image[row, col - 1] + image[row, col + 1]
+    )
+    return float(neighbours) / 4.0 / peak
+
+
 def _detect_diff_sources(
     diff: np.ndarray,
     mask: Optional[np.ndarray] = None,
     fwhm_min_px: Optional[float] = None,
     pixel_scale_arcsec: Optional[float] = None,
+    psf_fwhm_px: Optional[float] = None,
 ) -> list[dict]:
     """
     Detect positive residuals in the difference image using SEP.
@@ -1386,6 +1409,12 @@ def _detect_diff_sources(
         detection instead of producing one spurious candidate per fragment.
         None (the default) falls back to a conservative fixed-pixel length
         floor there rather than disabling the pre-pass outright.
+    psf_fwhm_px:
+        The frame's PSF in pixels. A candidate whose peak shares less than
+        SUBTRACTION_HOT_PIXEL_MIN_SPREAD of what this PSF puts into the
+        adjacent pixels is a cluster of hot pixels and is dropped: two or
+        three of them a pixel apart measure as wide as a star and pass
+        fwhm_min_px. None (the default) disables this filter.
 
     Returns
     -------
@@ -1466,6 +1495,12 @@ def _detect_diff_sources(
 
         out: list[dict] = []
         n_rejected_sharp = 0
+        n_rejected_hot = 0
+        # A Gaussian's value one pixel off its centre, relative to the peak.
+        min_spread = (
+            config.SUBTRACTION_HOT_PIXEL_MIN_SPREAD * math.exp(-4.0 * math.log(2.0) / psf_fwhm_px ** 2)
+            if psf_fwhm_px is not None and psf_fwhm_px > 0 else 0.0
+        )
         n_rejected_edge = 0
         for obj in objs:
             # `obj` is a numpy.void record (one row of sep.extract()'s
@@ -1504,6 +1539,11 @@ def _detect_diff_sources(
 
             obj_x = float(obj["x"])
             obj_y = float(obj["y"])
+            if min_spread > 0:
+                spread = _peak_spread(sub, obj_x, obj_y)
+                if spread is not None and spread < min_spread:
+                    n_rejected_hot += 1
+                    continue
             near_edge = (
                 obj_x < margin_x or obj_x > width - margin_x
                 or obj_y < margin_y or obj_y > height - margin_y
@@ -1562,6 +1602,12 @@ def _detect_diff_sources(
                 "Subtraction: rejected %d candidate(s) narrower than %.2fpx "
                 "FWHM floor (likely hot/warm pixel artifacts, not real transients)",
                 n_rejected_sharp, fwhm_min_px,
+            )
+
+        if n_rejected_hot:
+            logger.info(
+                "Subtraction: rejected %d candidate(s) whose peak pixel stands alone "
+                "(hot pixel clusters, not starlight)", n_rejected_hot,
             )
 
         return out
@@ -2205,21 +2251,31 @@ async def run(
     # saturation mask radius, so only convert when both are available.
     # ------------------------------------------------------------------
     fwhm_min_px: Optional[float] = None
+    psf_fwhm_px: Optional[float] = None
     if psf_fwhm_arcsec is not None and psf_fwhm_arcsec > 0 and pixel_scale_arcsec and pixel_scale_arcsec > 0:
-        fwhm_min_px = (psf_fwhm_arcsec / 1.5) / pixel_scale_arcsec
+        psf_fwhm_px = psf_fwhm_arcsec / pixel_scale_arcsec
+        fwhm_min_px = psf_fwhm_px / 1.5
 
     # ------------------------------------------------------------------
     # Detect and project candidates
     # ------------------------------------------------------------------
     pixel_cands = _detect_diff_sources(
         diff, mask=sat_mask, fwhm_min_px=fwhm_min_px,
-        pixel_scale_arcsec=pixel_scale_arcsec,
+        pixel_scale_arcsec=pixel_scale_arcsec, psf_fwhm_px=psf_fwhm_px,
     )
 
     sky_cands   = _pixel_to_sky(pixel_cands, fits_path, wcs=wcs)
 
     for cand in sky_cands:
         cand["mag"]               = None
+        # A source's "fwhm" is arcsec everywhere downstream (photometry's
+        # aperture, the detector's radii and PSF ratios, the API). Without a
+        # plate scale the width is unknown, not the pixel number.
+        width_px = cand.get("fwhm")
+        cand["fwhm"] = (
+            width_px * pixel_scale_arcsec
+            if width_px is not None and pixel_scale_arcsec and pixel_scale_arcsec > 0 else None
+        )
         cand["_from_subtraction"] = True
 
     logger.info(

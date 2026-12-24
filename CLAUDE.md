@@ -375,7 +375,7 @@ fraction.
 | Condition | Flag |
 |---|---|
 | FWHM > `QC_FWHM_MAX_ARCSEC` | `BLUR` |
-| Elongation > `QC_ELONGATION_MAX` | `TRAIL` |
+| Elongation > `QC_ELONGATION_MAX`, or more than `QC_DOUBLED_STARS_MAX_SHARE` of the brightest stars have a companion at one common offset (mount jump: each half is round, so the medians miss it) | `TRAIL` |
 | Sky background > `QC_SKY_BACKGROUND_MAX` | `HIGH_BACKGROUND` |
 | Stars < `QC_STARS_MIN` (`QC_STARS_MIN_NARROWBAND` for narrowband), or < 3 raw detections | `LOW_STARS` |
 | Multiple issues; read/background/extraction failure; < 3 detections under a bright sky | `BAD` |
@@ -514,7 +514,9 @@ frames of the same object. `performed=False` with fewer than `SUBTRACTION_MIN_FR
    `minarea=5`); non-finite new-frame pixels. Background/RMS re-measured with masks excluded.
 7. **Detection** at `SUBTRACTION_DETECT_SIGMA`; `snr` corrected for interpolation-correlated noise
    (`_noise_correlation_factor()`, capped by `SUBTRACTION_NOISE_CORR_MAX`). Candidates sharper than
-   `psf/1.5` are rejected (the new frame's own hot pixels survive subtraction).
+   `psf/1.5` are rejected (the new frame's own hot pixels survive subtraction), and so is a
+   cluster of hot pixels: as wide as a star, but its peak pixel stands alone
+   (`_peak_spread()`, `SUBTRACTION_HOT_PIXEL_MIN_SPREAD`). `fwhm` leaves in arcsec.
 8. **Edge zone** (`EDGE_MARGIN_FRAC`): candidates survive only if round
    (`SUBTRACTION_EDGE_ELONGATION_MAX`) and strong (`SUBTRACTION_EDGE_SNR_MIN`) — coma residuals
    are elongated and weak.
@@ -664,7 +666,7 @@ and **[docs/anomaly-detector.md](docs/anomaly-detector.md)** for the mechanics a
   `SUSPECT_FRAME_MAG`, i.e. ghost copies of stars (mount jump, double exposure) — only a
   confirmed alert stands; likewise for a subtraction candidate wider than
   `SUBTRACTION_DIFFUSE_FWHM_RATIO` × PSF (uncancelled background — a new comet is confirmed by
-  the next frames).
+  the next frames) and an ordinary, untrailed detection that wide (a nebula knot).
 - **Significant Δmag** = above `DELTA_MAG_ALERT` **and** above `VARIABILITY_SIGMA` × (`mag_err` ⊕
   historical scatter), **and confirmed** by the previous `VARIABILITY_CONFIRM_EPOCHS − 1`
   same-filter epochs (one deviant epoch is usually a cosmic ray). Uses the calibrated `mag` only.

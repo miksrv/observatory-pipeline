@@ -69,8 +69,11 @@ def _make_sources(n: int, a: float, b: float) -> np.ndarray:
         ("flux", np.float64),
     ])
     sources = np.zeros(n, dtype=dtype)
-    sources["x"]    = np.linspace(5.0, 59.0, n)
-    sources["y"]    = np.linspace(5.0, 59.0, n)
+    # Random, as on the sky: a regular grid repeats one offset, which is what
+    # the doubled-star check looks for.
+    rng = np.random.default_rng(1)
+    sources["x"]    = rng.uniform(5.0, 3000.0, n)
+    sources["y"]    = rng.uniform(5.0, 3000.0, n)
     sources["a"]    = a
     sources["b"]    = b
     sources["flux"] = 10000.0
@@ -336,6 +339,66 @@ class TestTrailFlag:
 
         assert result["quality_flag"] == "TRAIL"
         assert result["elongation_median"] > 2.0
+
+
+def _field(n: int = 150, seed: int = 4) -> np.ndarray:
+    """A random star field over a 3000 px frame, fluxes spread like real ones."""
+    rng = np.random.default_rng(seed)
+    sources = _make_sources(n, _A_NORMAL, _B_NORMAL)
+    sources["x"], sources["y"] = rng.uniform(0, 3000, n), rng.uniform(0, 3000, n)
+    sources["flux"] = 10 ** rng.uniform(3, 6, n)
+    return sources
+
+
+def _with_ghosts(sources: np.ndarray, share: float, ratio: float, seed: int = 9) -> np.ndarray:
+    """The field plus a second image of `share` of its stars, 12 px away."""
+    rng = np.random.default_rng(seed)
+    ghosts = sources[rng.permutation(len(sources))[: int(share * len(sources))]].copy()
+    ghosts["x"] += 6.0 + rng.normal(0, 0.3, len(ghosts))
+    ghosts["y"] += 10.4 + rng.normal(0, 0.3, len(ghosts))
+    ghosts["flux"] *= ratio
+    return np.concatenate([sources, ghosts])
+
+
+class TestDoubledStars:
+    """A mount jump: every star twice, each image round and sharp."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ratio", [0.95, 0.2])
+    async def test_doubled_field_is_trail(self, ratio):
+        with _patch_qc(_with_ghosts(_field(), 0.6, ratio)):
+            result = await qc.analyze(_FITS_PATH)
+        assert result["quality_flag"] == "TRAIL"
+        assert result["elongation_median"] < 1.5  # the medians alone see nothing
+
+    @pytest.mark.asyncio
+    async def test_can_be_switched_off(self, monkeypatch):
+        monkeypatch.setattr(config, "QC_DOUBLED_STARS_MAX_SHARE", 0.0)
+        with _patch_qc(_with_ghosts(_field(), 0.6, 0.95)):
+            result = await qc.analyze(_FITS_PATH)
+        assert result["quality_flag"] == "OK"
+
+    def test_nearly_equal_halves_count_as_one_offset(self):
+        # Which half is brighter alternates, so the offsets point both ways.
+        doubled = _with_ghosts(_field(), 1.0, 1.0)
+        doubled["flux"] *= np.random.default_rng(2).uniform(0.9, 1.1, len(doubled))
+        share, length = qc._doubled_share(doubled)
+        assert share > 0.4
+        assert length == pytest.approx(12.0, abs=1.5)
+
+    @pytest.mark.parametrize("n", [3, 20, 150, 5000])
+    def test_a_random_field_is_not_doubled(self, n):
+        assert qc._doubled_share(_field(n))[0] < 0.1
+
+    def test_a_globular_cluster_is_not_doubled(self):
+        # So crowded that any offset finds a partner for many stars by chance.
+        cluster = _field(3000)
+        rng = np.random.default_rng(6)
+        cluster["x"], cluster["y"] = rng.normal(1500, 120, 3000), rng.normal(1500, 120, 3000)
+        assert qc._doubled_share(cluster)[0] < 0.1
+
+    def test_a_few_real_pairs_are_not_a_jump(self):
+        assert qc._doubled_share(_with_ghosts(_field(20), 0.2, 0.5)) == (0.0, 0.0)
 
 
 # ---------------------------------------------------------------------------

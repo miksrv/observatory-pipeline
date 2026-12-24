@@ -2751,6 +2751,24 @@ class TestDiffuseSubtractionCandidate:
         assert [a["anomaly_type"] for a in result] == ["UNKNOWN"]
         assert "Not confirmed yet" in result[0]["notes"]
 
+    @pytest.mark.parametrize("fwhm, elongation, stands", [
+        (12.0, 1.4, False),   # a nebula knot, several PSFs wide
+        (4.0, 1.1, True),     # point-like
+        (40.0, None, False),  # no shape measured: its width decides
+    ])
+    async def test_an_ordinary_detection_is_held_to_its_width_too(self, fwhm, elongation, stands):
+        source = _make_source(mag=15.0, catalog_name=None, fwhm=fwhm)
+        source["elongation"] = elongation
+        result = await self._run(source, [], [], [], [])
+        assert [a["anomaly_type"] for a in result] == (["UNKNOWN"] if stands else [])
+
+    def test_a_trails_length_is_not_its_width(self):
+        from modules.anomaly_detector._confirm import _needs_confirmation
+
+        trail = _make_source(mag=15.0, catalog_name=None, fwhm=60.0)
+        trail["elongation"] = config.SPACE_DEBRIS_ELONGATION_MIN + 1.0
+        assert _needs_confirmation({"_source": trail}, 3.0) is None
+
     async def test_a_diffuse_candidate_is_not_taken_for_a_stars_residual(self):
         """A new comet beside a star: its 30" FWHM must not stretch the residual radius over the star."""
         from modules.anomaly_detector._classify import _is_residual_of_catalogued_star
