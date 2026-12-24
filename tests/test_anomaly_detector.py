@@ -3025,6 +3025,30 @@ class TestFrameArtifacts:
         from modules.anomaly_detector._artifacts import nebula_knots
         assert nebula_knots(self._knots(4), self.PSF) == set()
 
+    @pytest.mark.parametrize("stored, expected", [
+        (3.6, 3.6),    # agrees with the stars: kept
+        (1.3, 4.0),    # pixels posted as arcsec
+        (None, 4.0),
+    ])
+    def test_a_wrong_stored_psf_is_replaced_by_the_stars_own(self, stored, expected):
+        from modules.anomaly_detector._artifacts import checked_psf
+        stars = [{**s, "elongation": 1.1} for s in self._stars()[0]]
+        assert checked_psf(stars + self._knots(30), stored) == expected
+        assert checked_psf(stars[:9], stored) == stored  # too few to tell
+
+    async def test_a_wrong_stored_psf_does_not_hide_new_stars(self):
+        stars = [{**s, "elongation": 1.1} for s in self._stars()[0]]
+        new = [{**s, "mag": 18.0} for s in self._knots(6, fwhm=self.PSF, elongation=1.1)]
+        sources = stars + new
+        with (
+            patch("modules.anomaly_detector.api_client.get_sources_near_batch", new_callable=AsyncMock, return_value={}),
+            patch("modules.anomaly_detector.api_client.get_frames_covering_batch", new_callable=AsyncMock,
+                  return_value={str(i): [_make_coverage_frame()] for i in range(len(sources))}),
+        ):
+            result = await ad.detect(_FRAME_ID, sources, sources,
+                                     {**_FRAME_META, "frame": _frame_record(_FRAME_ID, fwhm=1.3)})
+        assert len(result) == 6
+
     async def test_detect_does_not_classify_them(self):
         sources = self._knots(6)
         with (

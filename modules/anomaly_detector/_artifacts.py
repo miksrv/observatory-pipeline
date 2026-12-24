@@ -33,6 +33,38 @@ def _number(value) -> float | None:
     return number if math.isfinite(number) else None
 
 
+# The stored PSF is replaced by the frame's own stars' when they differ by more
+# than this factor and at least so many stars say so.
+_PSF_MISMATCH = 1.5
+_PSF_MIN_STARS = 10
+
+
+def checked_psf(sources: list[dict], stored_psf: float | None) -> float | None:
+    """
+    The frame's PSF in arcsec: `stored_psf` (the record's qc_fwhm_median)
+    unless the frame's catalogued stars contradict it.
+
+    QC measures before the plate solve, with the scale the headers claim: the
+    stored value is in pixels when they give none, and off when they describe
+    other optics. The sources' widths use the solved scale.
+    """
+    widths = []
+    for s in sources:
+        if s.get("catalog_name") in (None, "MPC") or s.get("_from_subtraction"):
+            continue
+        if s.get("saturated") or s.get("forced") or s.get("_forced_photometry"):
+            continue
+        fwhm, elongation = _number(s.get("fwhm")), _number(s.get("elongation"))
+        if fwhm and fwhm > 0 and elongation is not None and elongation <= config.STAR_ELONGATION_MAX:
+            widths.append(fwhm)
+    if len(widths) < _PSF_MIN_STARS:
+        return stored_psf
+    measured = float(np.median(widths))
+    if stored_psf and stored_psf > 0 and 1.0 / _PSF_MISMATCH <= measured / stored_psf <= _PSF_MISMATCH:
+        return stored_psf
+    return measured
+
+
 def _plane(sources: list[dict], ra0: float, dec0: float) -> np.ndarray:
     """Positions in arcsec around (ra0, dec0); good to well under a PSF locally."""
     out = np.empty((len(sources), 2))
@@ -107,7 +139,9 @@ def nebula_knots(sources: list[dict], frame_psf_arcsec: float | None) -> set[int
     Only in a frame with at least FRAME_ARTIFACT_MIN_SOURCES detections wide
     across their narrow side too — a lone one may be a new comet. There every
     uncatalogued detection that is not point-like goes, except a narrow trail.
-    A star-like one stays: a nova may well appear in front of a nebula.
+    A star-like one stays: a nova may well appear in front of a nebula. One
+    blended with the nebulosity into a wider detection is lost, even if
+    subtraction saw it too (the pair is merged into the ordinary detection).
     """
     minimum = config.FRAME_ARTIFACT_MIN_SOURCES
     if minimum <= 0 or not frame_psf_arcsec or frame_psf_arcsec <= 0:

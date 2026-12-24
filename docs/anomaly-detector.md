@@ -178,7 +178,10 @@ flowchart TD
 Before classifying anything `detect()` looks at the frame as a whole. Once at least
 `FRAME_ARTIFACT_MIN_SOURCES` (5, `0` disables) sources show the same artifact, they are left out
 of classification (logged as "Not classified"). Both need the frame's PSF, so they run only when
-the frame's stored record is available.
+the frame's stored record is available. The stored value is QC's, measured before the plate solve:
+when it differs from the frame's own catalogued stars by more than 1.5 times (no scale in the
+headers, wrong optics), the stars' median width is used instead, here and by every other PSF
+check (`checked_psf()`).
 
 - **Star residuals** (`star_residuals()`): uncatalogued subtraction candidates within 4 PSF of a
   catalogued star, all at one common offset (±0.5 PSF), beyond what chance gives in a crowded
@@ -188,8 +191,8 @@ the frame's stored record is available.
   transient beside a star lies at its own offset and is classified.
 - **Nebula knots** (`nebula_knots()`): in a frame with that many uncatalogued detections wider than
   1.5 PSF across their *narrow* side, every ordinary uncatalogued detection that is not point-like
-  is part of the nebula. A narrow trail and a star-like source stay. Known loss: an unknown comet
-  in front of a nebula.
+  is part of the nebula. A narrow trail and a star-like source stay. Known losses: an unknown comet
+  in front of a nebula, and a transient blended with it into a wider detection.
 
 ## Classification priority (important!)
 

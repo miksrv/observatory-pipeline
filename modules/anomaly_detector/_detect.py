@@ -170,6 +170,13 @@ async def detect(
     frame_record = frame_meta.get("frame") or None
     frame_psf_arcsec = _finite_or_none((frame_record or {}).get("qc_fwhm_median"))
     if frame_record:
+        stored_psf = frame_psf_arcsec
+        frame_psf_arcsec = _artifacts.checked_psf(sources, stored_psf)
+        if frame_psf_arcsec != stored_psf:
+            logger.info(
+                "Stored PSF %s does not match the frame's own stars — using %.2f\"",
+                stored_psf, frame_psf_arcsec, extra=extra,
+            )
         await _mark_history_optics(narrow_by_source, frame_record, extra)
 
     # ------------------------------------------------------------------
