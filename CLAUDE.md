@@ -616,7 +616,7 @@ predicted pixel. A single-hypothesis test justifies the low `FORCED_PHOTOMETRY_M
 
 ### `modules/anomaly_detector/`
 Package split by concern (`types.py`, `_otypes.py`, `_geometry.py`, `_history.py`, `_movement.py`,
-`_prefetch.py`, `_classify.py`, `_ephemeris_resolution.py`, `_detect.py`); see its `__init__.py`
+`_prefetch.py`, `_artifacts.py`, `_classify.py`, `_ephemeris_resolution.py`, `_detect.py`); see its `__init__.py`
 and **[docs/anomaly-detector.md](docs/anomaly-detector.md)** for the mechanics and flowchart.
 
 - **Prefetch** (batched, one call per frame): a **narrow** history query (`MATCH_CONE_ARCSEC`)
@@ -625,6 +625,10 @@ and **[docs/anomaly-detector.md](docs/anomaly-detector.md)** for the mechanics a
   (the API client returns `None`, never `{}`) raises `HistoryUnavailable`: classifying without
   history would read every source as never observed.
 - Every anomaly carries `source_id` (from `_source_id`, or `None`).
+- **Frame-level artifacts** (`_artifacts.py`, before classification; `FRAME_ARTIFACT_MIN_SOURCES`):
+  uncatalogued subtraction candidates that share one offset from catalogued stars (residuals of a
+  mismatched PSF), and a nebula's knots (uncatalogued, not point-like, in a frame with several
+  wide ones), are not classified.
 - **Classification table:**
 
 | Situation | Result |
@@ -666,7 +670,7 @@ and **[docs/anomaly-detector.md](docs/anomaly-detector.md)** for the mechanics a
   `SUSPECT_FRAME_MAG`, i.e. ghost copies of stars (mount jump, double exposure) — only a
   confirmed alert stands; likewise for a subtraction candidate wider than
   `SUBTRACTION_DIFFUSE_FWHM_RATIO` × PSF (uncancelled background — a new comet is confirmed by
-  the next frames) and an ordinary, untrailed detection that wide (a nebula knot).
+  the next frames).
 - **Significant Δmag** = above `DELTA_MAG_ALERT` **and** above `VARIABILITY_SIGMA` × (`mag_err` ⊕
   historical scatter), **and confirmed** by the previous `VARIABILITY_CONFIRM_EPOCHS − 1`
   same-filter epochs (one deviant epoch is usually a cosmic ray). Uses the calibrated `mag` only.

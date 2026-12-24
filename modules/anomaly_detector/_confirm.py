@@ -520,24 +520,15 @@ def _needs_confirmation(anomaly: dict, frame_psf_arcsec: float | None) -> str | 
     references, a gradient). A new comet would be diffuse too; it is still
     there in the next frames, so it is kept once they confirm it, and a
     known one is matched through MPC before any of this.
-
-    The same holds for an ordinary detection that wide: a knot of a nebula,
-    whose centroid wanders with the seeing and so reads as moved (NGC6992 Ha
-    2023-07-26: 65 MOVING_UNKNOWN on one frame, all on the filaments).
     """
     source = anomaly.get("_source") or {}
-    if not frame_psf_arcsec:
+    if not source.get("_from_subtraction") or not frame_psf_arcsec:
         return None
     try:
         fwhm = float(source.get("fwhm"))
     except (TypeError, ValueError):
         return None
-    from_subtraction = bool(source.get("_from_subtraction"))
-    # An ordinary detection's width is its length when it is a trail.
-    if not from_subtraction and (source.get("elongation") or 0.0) > config.SPACE_DEBRIS_ELONGATION_MIN:
-        return None
     ratio = config.SUBTRACTION_DIFFUSE_FWHM_RATIO
     if ratio <= 0 or not math.isfinite(fwhm) or fwhm <= ratio * frame_psf_arcsec:
         return None
-    kind = "subtraction candidate" if from_subtraction else "detection"
-    return f"diffuse {kind}, FWHM {fwhm:.1f}\" > {ratio:g} × PSF {frame_psf_arcsec:.1f}\""
+    return f"diffuse subtraction candidate, FWHM {fwhm:.1f}\" > {ratio:g} × PSF {frame_psf_arcsec:.1f}\""

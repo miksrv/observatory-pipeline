@@ -11,6 +11,7 @@ import math
 
 import config
 
+from . import _artifacts
 from ._classify import _classify_source_sync
 from ._confirm import _confirm_alerts
 from ._ephemeris_resolution import _resolve_ephemerides
@@ -225,9 +226,23 @@ async def detect(
                 (ra_, dec_, mag_, flux_, fwhm_, s.get("catalog_name"))
             )
 
+    # What the frame as a whole shows to be an artifact — see _artifacts.py.
+    residuals = _artifacts.star_residuals(sources, frame_psf_arcsec)
+    knots = _artifacts.nebula_knots(sources, frame_psf_arcsec)
+    if residuals or knots:
+        logger.info(
+            "Not classified: %d subtraction residual(s) at one common offset from "
+            "stars, %d nebula knot(s)",
+            len(residuals), len(knots),
+            extra=extra,
+        )
+    artifacts = residuals | knots
+
     anomalies: list[dict] = []
 
     for i, source in enumerate(sources):
+        if i in artifacts:
+            continue
         try:
             classify_args = dict(
                 frame_id=frame_id,

@@ -173,6 +173,24 @@ flowchart TD
 
 ---
 
+## Frame-level artifacts (`_artifacts.py`)
+
+Before classifying anything `detect()` looks at the frame as a whole. Once at least
+`FRAME_ARTIFACT_MIN_SOURCES` (5, `0` disables) sources show the same artifact, they are left out
+of classification (logged as "Not classified"). Both need the frame's PSF, so they run only when
+the frame's stored record is available.
+
+- **Star residuals** (`star_residuals()`): uncatalogued subtraction candidates within 4 PSF of a
+  catalogued star, all at one common offset (±0.5 PSF), beyond what chance gives in a crowded
+  field. The frame's PSF differs from the references' (a drift, a tilt), so every bright star
+  leaves the same leftover: 180 of 185 candidates on NGC6888 OIII 2024-05-29T20-56-06, all 107 on
+  NGC891 B 2020-11-19T21-16-57. Unlike the per-source residual rule it ignores brightness. A real
+  transient beside a star lies at its own offset and is classified.
+- **Nebula knots** (`nebula_knots()`): in a frame with that many uncatalogued detections wider than
+  1.5 PSF across their *narrow* side, every ordinary uncatalogued detection that is not point-like
+  is part of the nebula. A narrow trail and a star-like source stay. Known loss: an unknown comet
+  in front of a nebula.
+
 ## Classification priority (important!)
 
 Branches are checked in a fixed order inside `_classify_source_sync()` — as soon as
@@ -471,11 +489,6 @@ still there in the next frames; a known one is matched through MPC first. For th
 reason a diffuse candidate is never taken for a star's residual
 (`_is_residual_of_catalogued_star()`): its FWHM would stretch the residual radius over
 any star within a minute of arc.
-
-An ordinary uncatalogued detection that wide is held to the rule too, unless it is a trail
-(elongation above `SPACE_DEBRIS_ELONGATION_MIN`, where the FWHM is its length): it is a knot of
-a nebula, whose centroid wanders with the seeing and reads as moved (NGC6992 Ha 2023-07-26: 65
-`MOVING_UNKNOWN` on one frame, all on the filaments).
 
 So an alert from a sequence's last frame, or from detection run before the next frames
 were ingested, stands as before (unless its frame is suspect or it is diffuse); running `DETECT_ANOMALIES` once a night's frames are all

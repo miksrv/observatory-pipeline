@@ -7,7 +7,7 @@
 - QC: a frame whose stars are all doubled by a mount jump during the exposure is flagged `TRAIL` (`QC_DOUBLED_STARS_MAX_SHARE`). Each half is round and sharp, so such frames used to pass as `OK`
 - Subtraction: clusters of hot pixels are no longer reported as new sources (`SUBTRACTION_HOT_PIXEL_MIN_SPREAD`)
 - Subtraction: a candidate's FWHM is stored in arcsec like every other source's. It was in pixels, so its photometry aperture and the detector's residual and diffuse-candidate checks used a wrong size
-- Anomaly detection: an uncatalogued detection far wider than a star (a nebula knot) raises an alert only when the frames around it confirm it, as subtraction candidates already did
+- Anomaly detection: residuals of badly cancelled stars that share one offset across the frame, and the knots of a nebula, no longer raise alerts (`FRAME_ARTIFACT_MIN_SOURCES`)
 
 ## 1.9.2
 

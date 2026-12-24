@@ -403,6 +403,11 @@ SUSPECT_FRAME_MIN_SOURCES: int = int(_get("SUSPECT_FRAME_MIN_SOURCES", "3"))
 # itself — uncancelled background in the difference image. A new comet is
 # diffuse too, but still there in the next frames. 0 disables.
 SUBTRACTION_DIFFUSE_FWHM_RATIO: float = float(_get("SUBTRACTION_DIFFUSE_FWHM_RATIO", "2.5"))
+# At least this many sources of a frame must show the same artifact before the
+# detector drops them: uncatalogued subtraction candidates at one common offset
+# from catalogued stars (residuals of a mismatched PSF), or wide uncatalogued
+# detections (a nebula). Fewer are classified one by one. 0 disables both.
+FRAME_ARTIFACT_MIN_SOURCES: int = int(_get("FRAME_ARTIFACT_MIN_SOURCES", "5"))
 
 DELTA_MAG_ALERT: float = float(_get("DELTA_MAG_ALERT", "0.5"))
 
@@ -1202,6 +1207,7 @@ _OVERRIDABLE: dict[str, type] = {
     "SUSPECT_FRAME_MAG": float,
     "SUSPECT_FRAME_MIN_SOURCES": int,
     "SUBTRACTION_DIFFUSE_FWHM_RATIO": float,
+    "FRAME_ARTIFACT_MIN_SOURCES": int,
     "DELTA_MAG_ALERT": float,
     "VARIABILITY_MIN_EPOCHS": int,
     "VARIABILITY_SIGMA": float,
