@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 from unittest.mock import AsyncMock, patch
 
+import numpy as np
 import pytest
 
 import config
@@ -2953,3 +2954,110 @@ class TestSupernovaOnAnExtendedGalaxy:
         meta = {**_FRAME_META, "frame": _frame_record(_FRAME_ID, fwhm=3.5)}
         compact = _make_source(mag=12.0, catalog_name="Simbad", object_type="G", fwhm=4.0)
         assert [a["anomaly_type"] for a in await self._run(compact, meta)] == ["SUPERNOVA_CANDIDATE"]
+
+
+# ===========================================================================
+# Artifacts recognised from the whole frame (_artifacts.py)
+# ===========================================================================
+
+class TestFrameArtifacts:
+    PSF = 4.0
+
+    @staticmethod
+    def _at(x, y, **kw):
+        source = _make_source(
+            ra=_RA + x / 3600.0 / math.cos(math.radians(_DEC)), dec=_DEC + y / 3600.0, **kw,
+        )
+        return source
+
+    def _stars(self, n=40, seed=1):
+        rng = np.random.default_rng(seed)
+        return [
+            self._at(x, y, catalog_name="Gaia DR3", catalog_id=str(k), fwhm=self.PSF)
+            for k, (x, y) in enumerate(rng.uniform(-1500, 1500, (n, 2)))
+        ], rng
+
+    def _candidate(self, star, dx, dy):
+        return _make_source(
+            ra=star["ra"] + dx / 3600.0 / math.cos(math.radians(_DEC)), dec=star["dec"] + dy / 3600.0,
+            catalog_name=None, from_subtraction=True, fwhm=self.PSF,
+        )
+
+    def test_residuals_at_one_offset_are_found_and_a_real_transient_is_not(self):
+        from modules.anomaly_detector._artifacts import star_residuals
+        stars, rng = self._stars()
+        residuals = [self._candidate(s, -1.1 + rng.normal(0, 0.3), -5.9 + rng.normal(0, 0.3)) for s in stars[:12]]
+        beside_a_star = self._candidate(stars[20], 7.0, 5.0)
+        alone = self._at(1600.0, 1600.0, catalog_name=None, from_subtraction=True)
+        sources = stars + [beside_a_star, alone] + residuals
+        assert star_residuals(sources, self.PSF) == set(range(len(stars) + 2, len(sources)))
+
+    def test_a_few_or_scattered_candidates_are_left_alone(self):
+        from modules.anomaly_detector._artifacts import star_residuals
+        stars, rng = self._stars()
+        few = [self._candidate(s, 0.0, -6.0) for s in stars[:4]]
+        assert star_residuals(stars + few, self.PSF) == set()
+        angles = rng.uniform(0, 2 * np.pi, 12)
+        scattered = [self._candidate(s, 10 * np.cos(a), 10 * np.sin(a)) for s, a in zip(stars, angles)]
+        assert star_residuals(stars + scattered, self.PSF) == set()
+
+    def test_unknown_psf_or_setting_zero_switches_both_off(self, monkeypatch):
+        from modules.anomaly_detector._artifacts import nebula_knots, star_residuals
+        stars, _ = self._stars()
+        sources = stars + [self._candidate(s, 0.0, -6.0) for s in stars[:12]] + self._knots(8)
+        assert star_residuals(sources, None) == nebula_knots(sources, None) == set()
+        assert star_residuals(sources, self.PSF) and nebula_knots(sources, self.PSF)
+        monkeypatch.setattr(config, "FRAME_ARTIFACT_MIN_SOURCES", 0)
+        assert star_residuals(sources, self.PSF) == nebula_knots(sources, self.PSF) == set()
+
+    def _knots(self, n, fwhm=12.0, elongation=1.6):
+        return [{**self._at(50.0 * k, 900.0, catalog_name=None, fwhm=fwhm), "elongation": elongation} for k in range(n)]
+
+    def test_nebula_knots_go_but_a_star_and_a_trail_in_it_stay(self):
+        from modules.anomaly_detector._artifacts import nebula_knots
+        nova = {**self._at(0.0, 0.0, catalog_name=None, fwhm=4.2), "elongation": 1.1}
+        trail = {**self._at(0.0, 50.0, catalog_name=None, fwhm=20.0), "elongation": 8.0}
+        filament = {**self._at(0.0, 99.0, catalog_name=None, fwhm=7.0), "elongation": 2.6}
+        sources = [nova, trail, filament] + self._knots(5)
+        assert nebula_knots(sources, self.PSF) == {2, 3, 4, 5, 6, 7}
+
+    def test_a_lone_wide_detection_may_be_a_comet(self):
+        from modules.anomaly_detector._artifacts import nebula_knots
+        assert nebula_knots(self._knots(4), self.PSF) == set()
+
+    @pytest.mark.parametrize("stored, expected", [
+        (3.6, 3.6),    # agrees with the stars: kept
+        (1.3, 4.0),    # pixels posted as arcsec
+        (None, 4.0),
+    ])
+    def test_a_wrong_stored_psf_is_replaced_by_the_stars_own(self, stored, expected):
+        from modules.anomaly_detector._artifacts import checked_psf
+        stars = [{**s, "elongation": 1.1} for s in self._stars()[0]]
+        assert checked_psf(stars + self._knots(30), stored) == expected
+        assert checked_psf(stars[:9], stored) == stored  # too few to tell
+
+    async def test_a_wrong_stored_psf_does_not_hide_new_stars(self):
+        stars = [{**s, "elongation": 1.1} for s in self._stars()[0]]
+        new = [{**s, "mag": 18.0} for s in self._knots(6, fwhm=self.PSF, elongation=1.1)]
+        sources = stars + new
+        with (
+            patch("modules.anomaly_detector.api_client.get_sources_near_batch", new_callable=AsyncMock, return_value={}),
+            patch("modules.anomaly_detector.api_client.get_frames_covering_batch", new_callable=AsyncMock,
+                  return_value={str(i): [_make_coverage_frame()] for i in range(len(sources))}),
+        ):
+            result = await ad.detect(_FRAME_ID, sources, sources,
+                                     {**_FRAME_META, "frame": _frame_record(_FRAME_ID, fwhm=1.3)})
+        assert len(result) == 6
+
+    async def test_detect_does_not_classify_them(self):
+        sources = self._knots(6)
+        with (
+            patch("modules.anomaly_detector.api_client.get_sources_near_batch", new_callable=AsyncMock, return_value={}),
+            patch("modules.anomaly_detector.api_client.get_frames_covering_batch", new_callable=AsyncMock,
+                  return_value={str(i): [_make_coverage_frame()] for i in range(6)}),
+        ):
+            with_psf = await ad.detect(_FRAME_ID, sources, sources,
+                                       {**_FRAME_META, "frame": _frame_record(_FRAME_ID, fwhm=self.PSF)})
+            without = await ad.detect(_FRAME_ID, sources, sources, _FRAME_META)
+        assert with_psf == []
+        assert len(without) == 6

@@ -103,6 +103,11 @@ ASTAP_WIDE_SEARCH_TIMEOUT_SEC: float = float(_get("ASTAP_WIDE_SEARCH_TIMEOUT_SEC
 # ---------------------------------------------------------------------------
 QC_FWHM_MAX_ARCSEC: float = float(_get("QC_FWHM_MAX_ARCSEC", "8.0"))
 QC_ELONGATION_MAX: float = float(_get("QC_ELONGATION_MAX", "2.0"))
+# A mount jump during the exposure leaves every star twice, each half round and
+# sharp. More than this share of the brightest stars with a companion at one
+# common offset flags the frame TRAIL. Doubled frames measure 0.1-0.6, normal
+# ones up to 0.06, dense fields included. 0 disables.
+QC_DOUBLED_STARS_MAX_SHARE: float = float(_get("QC_DOUBLED_STARS_MAX_SHARE", "0.1"))
 QC_SNR_MIN: float = float(_get("QC_SNR_MIN", "5.0"))
 QC_STARS_MIN: int = int(_get("QC_STARS_MIN", "10"))
 # Maximum acceptable median sky background (ADU). Frames exceeding this are
@@ -398,6 +403,11 @@ SUSPECT_FRAME_MIN_SOURCES: int = int(_get("SUSPECT_FRAME_MIN_SOURCES", "3"))
 # itself — uncancelled background in the difference image. A new comet is
 # diffuse too, but still there in the next frames. 0 disables.
 SUBTRACTION_DIFFUSE_FWHM_RATIO: float = float(_get("SUBTRACTION_DIFFUSE_FWHM_RATIO", "2.5"))
+# At least this many sources of a frame must show the same artifact before the
+# detector drops them: uncatalogued subtraction candidates at one common offset
+# from catalogued stars (residuals of a mismatched PSF), or wide uncatalogued
+# detections (a nebula). Fewer are classified one by one. 0 disables both.
+FRAME_ARTIFACT_MIN_SOURCES: int = int(_get("FRAME_ARTIFACT_MIN_SOURCES", "5"))
 
 DELTA_MAG_ALERT: float = float(_get("DELTA_MAG_ALERT", "0.5"))
 
@@ -668,6 +678,13 @@ SUBTRACTION_REF_MAX_SCALE_DIFF: float = float(_get("SUBTRACTION_REF_MAX_SCALE_DI
 # acceptable to be worth reporting.
 SUBTRACTION_EDGE_ELONGATION_MAX: float = float(_get("SUBTRACTION_EDGE_ELONGATION_MAX", "1.3"))
 SUBTRACTION_EDGE_SNR_MIN: float = float(_get("SUBTRACTION_EDGE_SNR_MIN", "10.0"))
+
+# A subtraction candidate is starlight only if its brightest pixel shares its
+# light with the adjacent ones. Below this fraction of what the frame's own
+# PSF puts there, it is a cluster of hot pixels, which is as wide as a star
+# and passes the FWHM floor (SH2-109 Ha 2021-08-20: 441 candidates on one
+# frame; 99% of them below 0.5, 1% of the stars). 0 disables.
+SUBTRACTION_HOT_PIXEL_MIN_SPREAD: float = float(_get("SUBTRACTION_HOT_PIXEL_MIN_SPREAD", "0.5"))
 
 # --- Subtraction residuals of catalogued stars -----------------------------
 # An uncatalogued subtraction candidate lying within this many of its own
@@ -1136,6 +1153,7 @@ _OVERRIDABLE: dict[str, type] = {
     # QC thresholds
     "QC_FWHM_MAX_ARCSEC": float,
     "QC_ELONGATION_MAX": float,
+    "QC_DOUBLED_STARS_MAX_SHARE": float,
     "QC_SNR_MIN": float,
     "QC_STARS_MIN": int,
     "QC_SKY_BACKGROUND_MAX": float,
@@ -1189,6 +1207,7 @@ _OVERRIDABLE: dict[str, type] = {
     "SUSPECT_FRAME_MAG": float,
     "SUSPECT_FRAME_MIN_SOURCES": int,
     "SUBTRACTION_DIFFUSE_FWHM_RATIO": float,
+    "FRAME_ARTIFACT_MIN_SOURCES": int,
     "DELTA_MAG_ALERT": float,
     "VARIABILITY_MIN_EPOCHS": int,
     "VARIABILITY_SIGMA": float,
@@ -1208,6 +1227,7 @@ _OVERRIDABLE: dict[str, type] = {
     "SUBTRACTION_REF_MAX_SCALE_DIFF": float,
     "SUBTRACTION_EDGE_ELONGATION_MAX": float,
     "SUBTRACTION_EDGE_SNR_MIN": float,
+    "SUBTRACTION_HOT_PIXEL_MIN_SPREAD": float,
     "SUBTRACTION_RESIDUAL_RADIUS_FWHM": float,
     "SUBTRACTION_RESIDUAL_MAX_DMAG": float,
     "SUBTRACTION_RESIDUAL_MAX_FAINTER_DMAG": float,

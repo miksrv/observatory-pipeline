@@ -206,7 +206,7 @@ Quality flags:
 |---|---|---|
 | `OK` | All metrics pass | Continue processing |
 | `BLUR` | FWHM > threshold | Register + archive, no source analysis |
-| `TRAIL` | Elongation > threshold | Register + archive, no source analysis |
+| `TRAIL` | Elongation > threshold, or stars doubled by a mount jump | Register + archive, no source analysis |
 | `HIGH_BACKGROUND` | Sky background > threshold | Register + archive, no source analysis |
 | `LOW_STARS` | Star count < minimum | Register + archive, no source analysis |
 | `BAD` | Multiple issues, or too few stars under a bright sky | Register + archive, no source analysis |
@@ -433,6 +433,7 @@ SITE_ELEV=150
 # ── Quality control thresholds (tune for your telescope and local seeing) ─────
 QC_FWHM_MAX_ARCSEC=8.0
 QC_ELONGATION_MAX=2.0
+QC_DOUBLED_STARS_MAX_SHARE=0.1
 QC_SNR_MIN=5.0
 QC_STARS_MIN=10
 QC_STARS_MIN_NARROWBAND=5     # softer floor for Hα/[OIII]/[SII]/[NII] frames — see below
@@ -537,6 +538,7 @@ All settings are loaded from environment variables via `config.py`. Here is the 
 | `ASTROMETRY_GAIA_CHECK_MIN_GAIN` | `0.02` | No | How much better (in share) another solve must fit Gaia to replace the first one. |
 | **Quality Control** |
 | `QC_FWHM_MAX_ARCSEC` | `8.0` | No | Maximum acceptable median FWHM in arcseconds. Frames exceeding this are rejected as `BLUR`. |
+| `QC_DOUBLED_STARS_MAX_SHARE` | `0.1` | No | Share of the brightest stars allowed to have a companion at one common offset. Above it the mount jumped during the exposure (every star twice) and the frame is flagged `TRAIL`. `0` disables. |
 | `QC_ELONGATION_MAX` | `2.0` | No | Maximum acceptable PSF elongation ratio (major/minor axis). Values >2.0 indicate star trailing due to tracking issues. |
 | `QC_SNR_MIN` | `5.0` | No | Minimum acceptable median SNR of detected sources. |
 | `QC_STARS_MIN` | `10` | No | Minimum number of detected stars. Frames with fewer stars are rejected as `LOW_STARS`. |
@@ -581,6 +583,7 @@ All settings are loaded from environment variables via `config.py`. Here is the 
 | `SUBTRACTION_REF_MAX_SCALE_DIFF` | `0.05` | No | A reference frame is excluded when its archived plate solve differs from the new frame's scale by more than this fraction — no fallback. INDI writes the mount's name into `TELESCOP`, so the scale is what keeps two telescopes on one mount (same camera) apart; it also separates binning modes and a reducer. |
 | `SUBTRACTION_EDGE_ELONGATION_MAX` | `1.3` | No | A difference-image candidate inside the `EDGE_MARGIN_FRAC` zone survives only if it is this round *and* at least `SUBTRACTION_EDGE_SNR_MIN` strong. Deliberately stricter than the whole-frame equivalents — coma residuals near the edge are elongated and usually weak, and that is where the false positives concentrate. |
 | `SUBTRACTION_EDGE_SNR_MIN` | `10.0` | No | See `SUBTRACTION_EDGE_ELONGATION_MAX` above. |
+| `SUBTRACTION_HOT_PIXEL_MIN_SPREAD` | `0.5` | No | A difference-image candidate is dropped when the pixels next to its brightest one hold less than this fraction of the light the frame's own PSF would put there: a cluster of hot pixels, which measures as wide as a star. `0` disables. |
 | `SUBTRACTION_RESIDUAL_RADIUS_FWHM` | `2.5` | No | An uncatalogued subtraction candidate within this many of its own FWHM (never less than `MATCH_CONE_ARCSEC`; in FWHM so it holds across telescopes) of a catalogued star of about the same brightness is that star's residual (coma-shifted or imperfectly cancelled PSF), not a transient — suppressed instead of alerted `UNKNOWN`. A transient much fainter than a neighbour this close is suppressed too. `0` disables. |
 | `SUBTRACTION_RESIDUAL_MAX_DMAG` | `1.0` | No | How close in magnitude that neighbour must be. |
 | `SUBTRACTION_PREROTATE_MIN_DEG` | `2.0` | No | Coarse-rotate a reference frame toward the new frame's own orientation before handing it to `astroalign`, whenever their position angles differ by at least this much (e.g. after a meridian flip). Below it the interpolation isn't worth the cost. |

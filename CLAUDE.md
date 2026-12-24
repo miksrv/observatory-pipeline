@@ -375,7 +375,7 @@ fraction.
 | Condition | Flag |
 |---|---|
 | FWHM > `QC_FWHM_MAX_ARCSEC` | `BLUR` |
-| Elongation > `QC_ELONGATION_MAX` | `TRAIL` |
+| Elongation > `QC_ELONGATION_MAX`, or more than `QC_DOUBLED_STARS_MAX_SHARE` of the brightest stars have a companion at one common offset (mount jump: each half is round, so the medians miss it) | `TRAIL` |
 | Sky background > `QC_SKY_BACKGROUND_MAX` | `HIGH_BACKGROUND` |
 | Stars < `QC_STARS_MIN` (`QC_STARS_MIN_NARROWBAND` for narrowband), or < 3 raw detections | `LOW_STARS` |
 | Multiple issues; read/background/extraction failure; < 3 detections under a bright sky | `BAD` |
@@ -514,7 +514,9 @@ frames of the same object. `performed=False` with fewer than `SUBTRACTION_MIN_FR
    `minarea=5`); non-finite new-frame pixels. Background/RMS re-measured with masks excluded.
 7. **Detection** at `SUBTRACTION_DETECT_SIGMA`; `snr` corrected for interpolation-correlated noise
    (`_noise_correlation_factor()`, capped by `SUBTRACTION_NOISE_CORR_MAX`). Candidates sharper than
-   `psf/1.5` are rejected (the new frame's own hot pixels survive subtraction).
+   `psf/1.5` are rejected (the new frame's own hot pixels survive subtraction), and so is a
+   cluster of hot pixels: as wide as a star, but its peak pixel stands alone
+   (`_peak_spread()`, `SUBTRACTION_HOT_PIXEL_MIN_SPREAD`). `fwhm` leaves in arcsec.
 8. **Edge zone** (`EDGE_MARGIN_FRAC`): candidates survive only if round
    (`SUBTRACTION_EDGE_ELONGATION_MAX`) and strong (`SUBTRACTION_EDGE_SNR_MIN`) — coma residuals
    are elongated and weak.
@@ -614,7 +616,7 @@ predicted pixel. A single-hypothesis test justifies the low `FORCED_PHOTOMETRY_M
 
 ### `modules/anomaly_detector/`
 Package split by concern (`types.py`, `_otypes.py`, `_geometry.py`, `_history.py`, `_movement.py`,
-`_prefetch.py`, `_classify.py`, `_ephemeris_resolution.py`, `_detect.py`); see its `__init__.py`
+`_prefetch.py`, `_artifacts.py`, `_classify.py`, `_ephemeris_resolution.py`, `_detect.py`); see its `__init__.py`
 and **[docs/anomaly-detector.md](docs/anomaly-detector.md)** for the mechanics and flowchart.
 
 - **Prefetch** (batched, one call per frame): a **narrow** history query (`MATCH_CONE_ARCSEC`)
@@ -623,6 +625,10 @@ and **[docs/anomaly-detector.md](docs/anomaly-detector.md)** for the mechanics a
   (the API client returns `None`, never `{}`) raises `HistoryUnavailable`: classifying without
   history would read every source as never observed.
 - Every anomaly carries `source_id` (from `_source_id`, or `None`).
+- **Frame-level artifacts** (`_artifacts.py`, before classification; `FRAME_ARTIFACT_MIN_SOURCES`):
+  uncatalogued subtraction candidates that share one offset from catalogued stars (residuals of a
+  mismatched PSF), and a nebula's knots (uncatalogued, not point-like, in a frame with several
+  wide ones), are not classified.
 - **Classification table:**
 
 | Situation | Result |

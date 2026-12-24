@@ -28,6 +28,7 @@ import astropy.io.fits as fits
 import astroscrappy
 import numpy as np
 import sep
+from scipy.spatial import cKDTree
 
 import config
 from modules import fits_header
@@ -260,6 +261,67 @@ def _subset_median(
         metric, n, values.size, fits_filename,
     )
     return float(np.median(values))
+
+
+# A mount jump leaves every star twice, at one common offset. Neighbours of
+# the brightest detections are searched this far (pixels)...
+_DOUBLED_SEARCH_PX = 80.0
+# ...and offsets within this distance of each other count as the same one.
+_DOUBLED_TOLERANCE_PX = 2.5
+_DOUBLED_MAX_STARS = 200
+# Fewer pairs than this at one offset are a coincidence, whatever their share.
+_DOUBLED_MIN_PAIRS = 5
+
+
+def _doubled_share(objects: np.ndarray) -> tuple[float, float]:
+    """
+    Share of the brightest detections that have a fainter companion at one
+    common offset, and that offset's length in pixels; (0.0, 0.0) when no
+    offset repeats.
+
+    Each half of a doubled star is round and sharp, so neither median sees a
+    frame whose mount jumped during the exposure. Real neighbours lie at
+    random offsets; only a jump repeats one offset across the whole frame.
+
+    Known false positive: strongly defocused stars are rings, and sep may cut
+    each ring in two at one common offset (2 of 7551 archived frames, both
+    M103 R 2022-08-24).
+    """
+    x, y, flux = (objects[k].astype(np.float64) for k in ("x", "y", "flux"))
+    positions = np.column_stack([x, y])
+    brightest = np.argsort(-flux)[:_DOUBLED_MAX_STARS]
+    if len(brightest) < _DOUBLED_MIN_PAIRS:
+        return 0.0, 0.0
+
+    tree = cKDTree(positions)
+    stars: list[int] = []
+    offsets: list[np.ndarray] = []
+    for i in brightest:
+        for j in tree.query_ball_point(positions[i], _DOUBLED_SEARCH_PX):
+            if j != i and flux[j] <= flux[i]:
+                stars.append(int(i))
+                offsets.append(positions[j] - positions[i])
+    if len(offsets) < _DOUBLED_MIN_PAIRS:
+        return 0.0, 0.0
+
+    # Either half may be the brighter one when the two are nearly equal, so an
+    # offset and its opposite are the same jump: count both.
+    owner = np.array(stars)
+    vectors = np.array(offsets)
+    both = cKDTree(np.vstack([vectors, -vectors]))
+    best, length = 0, 0.0
+    for vector, near in zip(vectors, both.query_ball_point(vectors, _DOUBLED_TOLERANCE_PX)):
+        count = len(set(owner[np.array(near) % len(owner)]))
+        if count > best:
+            best, length = count, float(np.hypot(*vector))
+    # In a crowded field (a globular cluster) any offset finds partners by
+    # chance: take off what this many offsets would put into one place, plus
+    # three sigma for the best of many places having been picked.
+    chance = 2.0 * len(vectors) * (_DOUBLED_TOLERANCE_PX / _DOUBLED_SEARCH_PX) ** 2
+    if best < _DOUBLED_MIN_PAIRS:
+        return 0.0, 0.0
+    excess = best - chance - 3.0 * math.sqrt(chance)
+    return max(excess, 0.0) / len(brightest), length
 
 
 # ---------------------------------------------------------------------------
@@ -690,7 +752,17 @@ async def analyze(fits_path: str, move_on_reject: bool = True) -> dict:
         and fwhm_median is not None
         and fwhm_median > config.QC_FWHM_MAX_ARCSEC
     )
-    trail: bool = (
+    doubled_share, doubled_px = 0.0, 0.0
+    if config.QC_DOUBLED_STARS_MAX_SHARE > 0:
+        doubled_share, doubled_px = _doubled_share(objects[mask_flux & mask_fwhm_min])
+    doubled: bool = doubled_share > config.QC_DOUBLED_STARS_MAX_SHARE > 0
+    if doubled:
+        logger.warning(
+            "QC: %.0f%% of the bright stars are doubled at the same offset "
+            "(%.1f px) — the mount moved during the exposure, flagging TRAIL: %s",
+            doubled_share * 100.0, doubled_px, os.path.basename(fits_path),
+        )
+    trail: bool = doubled or (
         elongation_median is not None
         and elongation_median > config.QC_ELONGATION_MAX
     )

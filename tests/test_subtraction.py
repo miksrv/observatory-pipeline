@@ -483,7 +483,7 @@ class TestNonFiniteHandling:
 
         seen: dict = {}
 
-        def fake_detect(diff, mask=None, fwhm_min_px=None, pixel_scale_arcsec=None):
+        def fake_detect(diff, mask=None, **kwargs):
             seen["diff"] = diff
             seen["mask"] = mask
             return []
@@ -506,6 +506,32 @@ class TestNonFiniteHandling:
         assert np.isfinite(seen["diff"]).all()
         assert seen["mask"] is not None
         assert bool(seen["mask"][5, 5]) is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scale, expected", [(1.6, 4.8), (None, None)])
+    async def test_candidate_width_leaves_in_arcsec(self, tmp_path, monkeypatch, scale, expected):
+        """Detection measures pixels; every reader of a source's fwhm expects arcsec."""
+        shape = (20, 20)
+        ones = np.ones(shape, dtype=np.float32)
+        monkeypatch.setattr(
+            subtraction, "_find_archive_frames",
+            lambda d, f, pa=None, fwhm=None, **kw: ["a.fits", "b.fits", "c.fits"],
+        )
+        monkeypatch.setattr(subtraction, "_load_frame_data", lambda path: ones)
+        monkeypatch.setattr(subtraction, "_align_frame", lambda s, t: (ones, None))
+        monkeypatch.setattr(subtraction, "_pixel_scale_arcsec", lambda path, wcs=None: scale)
+        monkeypatch.setattr(
+            subtraction, "_detect_diff_sources",
+            lambda diff, **kw: [{"x": 5.0, "y": 5.0, "flux": 1.0, "fwhm": 3.0}],
+        )
+        monkeypatch.setattr(
+            subtraction, "_pixel_to_sky",
+            lambda cands, path, wcs=None: [{**c, "ra": 1.0, "dec": 2.0} for c in cands],
+        )
+
+        result = await subtraction.run(str(tmp_path / "new.fits"), str(tmp_path), None)
+
+        assert result["candidates"][0]["fwhm"] == (pytest.approx(expected) if expected else None)
 
 
 # ---------------------------------------------------------------------------
@@ -607,6 +633,28 @@ class TestDetectDiffSources:
 
         # With a floor well above the spike's own FWHM, it must be rejected.
         assert subtraction._detect_diff_sources(diff, fwhm_min_px=5.0) == []
+
+    def _stars_and_hot_pixels(self):
+        rng = np.random.default_rng(5)
+        diff = rng.normal(0.0, 1.0, (200, 200))
+        yy, xx = np.mgrid[0:200, 0:200]
+        sigma = 2.8 / 2.3548
+        for x, y in ((50.0, 60.0), (140.5, 60.5)):   # centred, and between pixels
+            diff += 60.0 * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * sigma ** 2))
+        for row, col in ((150, 100), (151, 101), (150, 102)):   # as wide as a star
+            diff[row, col] += 80.0
+        return diff
+
+    def test_hot_pixel_cluster_is_rejected_and_stars_are_kept(self):
+        diff = self._stars_and_hot_pixels()
+        assert len(subtraction._detect_diff_sources(diff, fwhm_min_px=1.5)) == 3
+        kept = subtraction._detect_diff_sources(diff, fwhm_min_px=1.5, psf_fwhm_px=2.8)
+        assert sorted(round(c["x"]) for c in kept) in ([50, 140], [50, 141])
+
+    def test_hot_pixel_check_can_be_switched_off(self, monkeypatch):
+        monkeypatch.setattr(config, "SUBTRACTION_HOT_PIXEL_MIN_SPREAD", 0.0)
+        diff = self._stars_and_hot_pixels()
+        assert len(subtraction._detect_diff_sources(diff, fwhm_min_px=1.5, psf_fwhm_px=2.8)) == 3
 
     def test_fwhm_floor_keeps_candidate_at_or_above_floor(self):
         """A candidate whose FWHM already meets the floor must still pass."""
@@ -1619,7 +1667,7 @@ class TestReferenceNormalizationInRun:
 
         captured: dict = {}
 
-        def fake_detect(diff, mask=None, fwhm_min_px=None, pixel_scale_arcsec=None):
+        def fake_detect(diff, mask=None, **kwargs):
             captured["diff"] = diff
             return []
 
@@ -1686,7 +1734,7 @@ class TestReferenceNormalizationInRun:
 
         captured: dict = {}
 
-        def fake_detect(diff, mask=None, fwhm_min_px=None, pixel_scale_arcsec=None):
+        def fake_detect(diff, mask=None, **kwargs):
             captured["mask"] = mask
             return []
 
@@ -1753,7 +1801,7 @@ class TestRun:
         )
         monkeypatch.setattr(subtraction, "_load_frame_data", fake_load)
         monkeypatch.setattr(subtraction, "_align_frame", fake_align)
-        monkeypatch.setattr(subtraction, "_detect_diff_sources", lambda diff, mask=None, fwhm_min_px=None, pixel_scale_arcsec=None: [])
+        monkeypatch.setattr(subtraction, "_detect_diff_sources", lambda diff, mask=None, **kw: [])
         monkeypatch.setattr(subtraction, "_pixel_to_sky", lambda cands, path, wcs=None: [])
 
         result = await subtraction.run(str(tmp_path / "new.fits"), str(tmp_path), None)
@@ -1785,7 +1833,7 @@ class TestRun:
         monkeypatch.setattr(subtraction, "_align_frame", lambda s, t: (np.ones(shape, dtype=np.float32), None))
         monkeypatch.setattr(
             subtraction, "_detect_diff_sources",
-            lambda diff, mask=None, fwhm_min_px=None, pixel_scale_arcsec=None: [{"x": 5.0, "y": 5.0, "flux": 100.0, "snr": 8.0, "fwhm": 2.5, "elongation": 1.1}],
+            lambda diff, mask=None, **kw: [{"x": 5.0, "y": 5.0, "flux": 100.0, "snr": 8.0, "fwhm": 2.5, "elongation": 1.1}],
         )
         monkeypatch.setattr(
             subtraction, "_pixel_to_sky",
@@ -1830,7 +1878,7 @@ class TestRun:
 
         captured: dict = {}
 
-        def fake_detect(diff, mask=None, fwhm_min_px=None, pixel_scale_arcsec=None):
+        def fake_detect(diff, mask=None, **kwargs):
             captured["mask"] = mask
             return []
 
@@ -1855,7 +1903,7 @@ class TestRun:
 
         captured: dict = {}
 
-        def fake_detect(diff, mask=None, fwhm_min_px=None, pixel_scale_arcsec=None):
+        def fake_detect(diff, mask=None, **kwargs):
             captured["mask"] = mask
             return []
 
@@ -1885,7 +1933,7 @@ class TestRun:
         monkeypatch.setattr(subtraction, "_align_frame", lambda s, t: (np.ones(shape, dtype=np.float32), None))
         monkeypatch.setattr(
             subtraction, "_detect_diff_sources",
-            lambda diff, mask=None, fwhm_min_px=None, pixel_scale_arcsec=None: [{"x": 5.0, "y": 5.0, "flux": 100.0, "snr": 8.0, "fwhm": 2.5, "elongation": 1.1}],
+            lambda diff, mask=None, **kw: [{"x": 5.0, "y": 5.0, "flux": 100.0, "snr": 8.0, "fwhm": 2.5, "elongation": 1.1}],
         )
 
         sentinel_wcs = AstropyWCS(naxis=2)
@@ -1934,7 +1982,7 @@ class TestRun:
         monkeypatch.setattr(subtraction, "_align_frame", lambda s, t: (np.ones((10, 10), dtype=np.float32), None))
         monkeypatch.setattr(
             subtraction, "_detect_diff_sources",
-            lambda diff, mask=None, fwhm_min_px=None, pixel_scale_arcsec=None: [],
+            lambda diff, mask=None, **kw: [],
         )
         monkeypatch.setattr(subtraction, "_pixel_to_sky", lambda cands, path, wcs=None: [])
 
@@ -1993,7 +2041,7 @@ class TestRun:
         monkeypatch.setattr(subtraction, "_align_frame", fake_align)
         monkeypatch.setattr(
             subtraction, "_detect_diff_sources",
-            lambda diff, mask=None, fwhm_min_px=None, pixel_scale_arcsec=None: [],
+            lambda diff, mask=None, **kw: [],
         )
         monkeypatch.setattr(subtraction, "_pixel_to_sky", lambda cands, path, wcs=None: [])
 

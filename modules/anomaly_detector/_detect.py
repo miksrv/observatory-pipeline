@@ -11,6 +11,7 @@ import math
 
 import config
 
+from . import _artifacts
 from ._classify import _classify_source_sync
 from ._confirm import _confirm_alerts
 from ._ephemeris_resolution import _resolve_ephemerides
@@ -169,6 +170,13 @@ async def detect(
     frame_record = frame_meta.get("frame") or None
     frame_psf_arcsec = _finite_or_none((frame_record or {}).get("qc_fwhm_median"))
     if frame_record:
+        stored_psf = frame_psf_arcsec
+        frame_psf_arcsec = _artifacts.checked_psf(sources, stored_psf)
+        if frame_psf_arcsec != stored_psf:
+            logger.info(
+                "Stored PSF %s does not match the frame's own stars — using %.2f\"",
+                stored_psf, frame_psf_arcsec, extra=extra,
+            )
         await _mark_history_optics(narrow_by_source, frame_record, extra)
 
     # ------------------------------------------------------------------
@@ -225,9 +233,23 @@ async def detect(
                 (ra_, dec_, mag_, flux_, fwhm_, s.get("catalog_name"))
             )
 
+    # What the frame as a whole shows to be an artifact — see _artifacts.py.
+    residuals = _artifacts.star_residuals(sources, frame_psf_arcsec)
+    knots = _artifacts.nebula_knots(sources, frame_psf_arcsec)
+    if residuals or knots:
+        logger.info(
+            "Not classified: %d subtraction residual(s) at one common offset from "
+            "stars, %d nebula knot(s)",
+            len(residuals), len(knots),
+            extra=extra,
+        )
+    artifacts = residuals | knots
+
     anomalies: list[dict] = []
 
     for i, source in enumerate(sources):
+        if i in artifacts:
+            continue
         try:
             classify_args = dict(
                 frame_id=frame_id,
