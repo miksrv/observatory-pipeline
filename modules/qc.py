@@ -282,6 +282,10 @@ def _doubled_share(objects: np.ndarray) -> tuple[float, float]:
     Each half of a doubled star is round and sharp, so neither median sees a
     frame whose mount jumped during the exposure. Real neighbours lie at
     random offsets; only a jump repeats one offset across the whole frame.
+
+    Known false positive: strongly defocused stars are rings, and sep may cut
+    each ring in two at one common offset (2 of 7551 archived frames, both
+    M103 R 2022-08-24).
     """
     x, y, flux = (objects[k].astype(np.float64) for k in ("x", "y", "flux"))
     positions = np.column_stack([x, y])
